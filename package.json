@@ -1,0 +1,14 @@
+{
+  "name": "checador-multisucursal",
+  "private": true,
+  "version": "1.0.0",
+  "scripts": {
+    "dev": "npm --prefix frontend run dev -- --host 0.0.0.0 --port 3000",
+    "build": "npm --prefix frontend run build",
+    "lint": "npm --prefix frontend run lint",
+    "dev:frontend": "npm --prefix frontend run dev -- --host 0.0.0.0 --port 3000",
+    "dev:backend": "npm --prefix backend run dev",
+    "seed": "npm --prefix backend run seed",
+    "bootstrap-admin": "npm --prefix backend run bootstrap-admin"
+  }
+}

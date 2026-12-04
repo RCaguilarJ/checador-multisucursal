@@ -1,0 +1,88 @@
+﻿import { Router, type Request, type Response } from "express";
+import multer from "multer";
+import { processCheckIn, type CheckInInput } from "./attendance.service.js";
+import { allowRoles, requireAuth } from "../auth/auth.middleware.js";
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 }, // Máximo 5 MB
+  fileFilter: (_req, file, cb) => {
+    if (file.mimetype === "image/jpeg" || file.mimetype === "image/png") {
+      cb(null, true);
+    } else {
+      cb(null, false);
+    }
+  },
+});
+
+export const attendanceRouter = Router();
+
+const uploadAttendancePhoto = upload.single("photo");
+
+attendanceRouter.post(
+  "/check-in",
+  requireAuth,
+  allowRoles("EMPLOYEE"),
+  uploadAttendancePhoto,
+  async (req: Request, res: Response) => {
+    try {
+      if (!req.file) {
+        res.status(400).json({
+          message:
+            "La fotografía en vivo es obligatoria y debe ser JPEG o PNG (máx. 5 MB).",
+        });
+        return;
+      }
+
+      const branchId = Number(req.body.branchId);
+      const latitude = Number(req.body.latitude);
+      const longitude = Number(req.body.longitude);
+
+      if (
+        !Number.isFinite(branchId) ||
+        !Number.isFinite(latitude) ||
+        !Number.isFinite(longitude)
+      ) {
+        res
+          .status(400)
+          .json({ message: "Sucursal o coordenadas GPS inválidas." });
+        return;
+      }
+
+      const parsedAccuracy =
+        req.body.accuracyMeters !== undefined && req.body.accuracyMeters !== ""
+          ? Number(req.body.accuracyMeters)
+          : undefined;
+      const parsedDeviceInfo =
+        typeof req.body.deviceInfo === "string" &&
+        req.body.deviceInfo.trim() !== ""
+          ? req.body.deviceInfo.trim()
+          : undefined;
+
+      const payload: CheckInInput = {
+        userId: req.authUser!.id,
+        branchId,
+        latitude,
+        longitude,
+        photoBuffer: req.file.buffer,
+        originalFileName: req.file.originalname,
+        ...(parsedAccuracy !== undefined && Number.isFinite(parsedAccuracy)
+          ? { accuracyMeters: parsedAccuracy }
+          : {}),
+        ...(parsedDeviceInfo !== undefined
+          ? { deviceInfo: parsedDeviceInfo }
+          : {}),
+      };
+
+      const result = await processCheckIn(payload);
+      res.status(201).json(result);
+    } catch (error) {
+      const message =
+        error instanceof Error
+          ? error.message
+          : "No se ha podido registrar la entrada.";
+      res.status(400).json({ message });
+    }
+  }
+);
+
