@@ -1,12 +1,11 @@
 ﻿import { useEffect, useState } from "react";
 import { useCamera } from "../../hooks/useCamera.js";
 import { useGeolocation } from "../../hooks/useGeolocation.js";
+import { apiEndpoint } from "../../config/api";
 
 type KioskBranch = { id: number; name: string };
 
 export function KioskCheckView() {
-  const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:4000";
-
   const [branchId, setBranchId] = useState<number>(1);
   const [branches, setBranches] = useState<KioskBranch[]>([]);
   const [pin, setPin] = useState<string>("");
@@ -26,13 +25,13 @@ export function KioskCheckView() {
   }, []);
 
   useEffect(() => {
-    fetch(`${apiUrl}/api/v1/auth/public/branches`).then(response => response.json()).then(data => {
+    fetch(apiEndpoint("/api/v1/auth/public/branches")).then(response => response.json()).then(data => {
       if (Array.isArray(data.branches)) {
         setBranches(data.branches);
-        if (data.branches.length && !data.branches.some((branch: KioskBranch) => branch.id === branchId)) setBranchId(data.branches[0].id);
+        if (data.branches.length) setBranchId((current) => data.branches.some((branch: KioskBranch) => branch.id === current) ? current : data.branches[0].id);
       }
     }).catch(() => setStatusBanner({ ok: false, text: "No se han podido cargar las sucursales." }));
-  }, [apiUrl]);
+  }, []);
 
   const appendDigit = (digit: string) => {
     setStatusBanner(null);
@@ -85,7 +84,7 @@ export function KioskCheckView() {
       formData.append("photo", capturedFile, capturedFile.name);
 
       const token = localStorage.getItem("token") || "";
-      const response = await fetch(`${apiUrl}/api/v1/attendance/${action}`, {
+      const response = await fetch(apiEndpoint(`/api/v1/attendance/${action}`), {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: formData,

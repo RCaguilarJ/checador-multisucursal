@@ -3,6 +3,7 @@ import { EmployeeCheckView } from "./features/employee/EmployeeCheckView";
 import { LoginView } from "./features/auth/LoginView";
 import { UserManagement } from "./features/admin/UserManagement";
 import { BranchManagement } from "./features/admin/BranchManagement";
+import { API_CONFIGURATION_ERROR, API_URL, apiEndpoint } from "./config/api";
 
 type User = {
   id: number;
@@ -14,8 +15,6 @@ type User = {
   branchName: string | null;
 };
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:4000";
-
 async function readResponse(response: Response) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -26,7 +25,7 @@ async function readResponse(response: Response) {
 
 async function fetchApi(path: string, init?: RequestInit): Promise<Response> {
   try {
-    return await fetch(`${API_URL}${path}`, init);
+    return await fetch(apiEndpoint(path), init);
   } catch {
     throw new Error(
       "No se puede conectar con el servidor. Comprueba que el backend está iniciado con «npm run dev:backend»."
@@ -39,6 +38,10 @@ export default function App() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
+    if (API_CONFIGURATION_ERROR) {
+      setLoading(false);
+      return;
+    }
     const token = localStorage.getItem("token");
     if (!token) {
       setLoading(false);
@@ -53,6 +56,10 @@ export default function App() {
       .catch(() => localStorage.removeItem("token"))
       .finally(() => setLoading(false));
   }, []);
+
+  if (API_CONFIGURATION_ERROR) {
+    return <main className="min-h-screen bg-black p-6 text-slate-100"><section className="mx-auto mt-16 max-w-xl rounded-2xl border border-amber-700 bg-neutral-950 p-6"><h1 className="text-lg font-bold">Falta configurar el servidor</h1><p className="mt-2 text-sm text-slate-300">{API_CONFIGURATION_ERROR}</p></section></main>;
+  }
 
   async function handleLogin(email: string, password: string) {
     const result = await readResponse(

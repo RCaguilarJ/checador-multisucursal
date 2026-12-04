@@ -1,6 +1,7 @@
 ﻿import { useEffect, useState } from "react";
 import { useCamera } from "../../hooks/useCamera.js";
 import { useGeolocation } from "../../hooks/useGeolocation.js";
+import { apiEndpoint } from "../../config/api";
 
 export interface BranchOption {
   id: number;
@@ -33,8 +34,6 @@ export function EmployeeCheckView({
 }: {
   user: { id: number; fullName: string; employeeCode: string; branchId: number | null };
 }) {
-  const apiUrl = import.meta.env.VITE_API_URL || "http://localhost:4000";
-
   const [selectedBranchId, setSelectedBranchId] = useState<number>(user.branchId ?? 1);
   const [branches, setBranches] = useState<BranchOption[]>(DEFAULT_BRANCHES);
   const [branchesError, setBranchesError] = useState("");
@@ -57,12 +56,12 @@ export function EmployeeCheckView({
   }, []);
 
   useEffect(() => {
-    fetch(`${apiUrl}/api/v1/auth/public/branches`).then(response => response.json()).then(data => {
+    fetch(apiEndpoint("/api/v1/auth/public/branches")).then(response => response.json()).then(data => {
       if (!Array.isArray(data.branches)) return;
       setBranches(data.branches);
-      if (user.branchId === null && data.branches.length && !data.branches.some((branch: BranchOption) => branch.id === selectedBranchId)) setSelectedBranchId(data.branches[0].id);
+      if (user.branchId === null && data.branches.length) setSelectedBranchId((current) => data.branches.some((branch: BranchOption) => branch.id === current) ? current : data.branches[0].id);
     }).catch(() => setBranchesError("No se han podido cargar las sucursales."));
-  }, [apiUrl, user.branchId]);
+  }, [user.branchId]);
 
   const distanceMeters = geo.position && selectedBranch
     ? estimateDistanceMeters(
@@ -111,7 +110,7 @@ export function EmployeeCheckView({
       formData.append("photo", fileToSend, fileToSend.name);
 
       const token = localStorage.getItem("token") || "";
-      const response = await fetch(`${apiUrl}/api/v1/attendance/${action}`, {
+      const response = await fetch(apiEndpoint(`/api/v1/attendance/${action}`), {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
         body: formData,

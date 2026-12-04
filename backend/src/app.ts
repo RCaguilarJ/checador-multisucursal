@@ -10,11 +10,28 @@ import { authRouter } from "./modules/auth/auth.controller.js";
 
 const app = express();
 
+const allowedOrigins = new Set(
+  [
+    process.env.FRONTEND_URL || "https://decisive-mediumpurple-lyrebird-95.hostingersite.com",
+    ...(process.env.CORS_ORIGINS || "").split(","),
+    ...(process.env.NODE_ENV === "production" ? [] : ["http://localhost:3000"]),
+  ].map((origin) => origin.trim().replace(/\/$/, "")).filter(Boolean)
+);
+
 app.use(helmet());
 app.use(
   cors({
-    origin: process.env.CORS_ORIGIN || "http://localhost:3000",
+    origin(origin, callback) {
+      if (!origin || allowedOrigins.has(origin.replace(/\/$/, ""))) {
+        callback(null, true);
+        return;
+      }
+      callback(new Error("Origen no permitido por CORS."));
+    },
     credentials: true,
+    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization"],
+    optionsSuccessStatus: 204,
   })
 );
 
@@ -30,6 +47,10 @@ app.use("/api", apiLimiter);
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/attendance", attendanceRouter);
+
+app.get("/health", (_req: Request, res: Response) => {
+  res.status(200).json({ status: "ok" });
+});
 
 app.get("/api/health", (_req: Request, res: Response) => {
   res.status(200).json({
