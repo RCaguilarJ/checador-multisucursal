@@ -16,9 +16,12 @@ authRouter.post("/login", async (req: Request, res: Response) => {
   try {
     res.json(await login(email, password));
   } catch (error) {
-    const message = error instanceof Error ? error.message : "No se ha podido iniciar sesión.";
-    const status = message.startsWith("El correo") ? 401 : 500;
-    res.status(status).json({ message });
+    if (error instanceof Error && error.message.startsWith("El correo")) {
+      res.status(401).json({ message: "El correo electrónico o la contraseña no son correctos." });
+      return;
+    }
+    console.error("[AUTH] No se pudo completar el inicio de sesión.");
+    res.status(500).json({ message: "No se ha podido iniciar sesión." });
   }
 });
 
@@ -50,8 +53,8 @@ authRouter.get("/users", ...adminOnly, async (_req: Request, res: Response) => {
   try {
     const [users, branches] = await Promise.all([listManagedUsers(), listActiveBranches()]);
     res.json({ users, branches });
-  } catch (error) {
-    console.error("[AUTH] No se pudieron cargar las cuentas:", error);
+  } catch {
+    console.error("[AUTH] No se pudieron cargar las cuentas.");
     res.status(500).json({ message: "No se pudieron cargar las cuentas de acceso." });
   }
 });
@@ -145,10 +148,16 @@ function parseManagedUser(body: Record<string, unknown>): ManagedUserInput {
 
 function sendUserError(res: Response, error: unknown): void {
   const message = error instanceof Error ? error.message : "No se ha podido guardar la cuenta.";
-  const status = /no puedes|no existe|no se puede|obligatorios|válido|contraseña|selecciona|centro de trabajo/i.test(message)
-    ? 400
-    : 409;
-  res.status(status).json({ message });
+  if (/no puedes|no existe|no se puede|obligatorios|válido|contraseña|selecciona|centro de trabajo/i.test(message)) {
+    res.status(400).json({ message });
+    return;
+  }
+  if (hasErrorCode(error, "ER_DUP_ENTRY")) {
+    res.status(409).json({ message: "Ya existe una cuenta con ese correo o código de empleado." });
+    return;
+  }
+  console.error("[AUTH] No se pudo guardar la cuenta.");
+  res.status(500).json({ message: "No se ha podido guardar la cuenta." });
 }
 
 function parseBranch(body: Record<string, unknown>): BranchInput {
@@ -163,5 +172,18 @@ function parseBranch(body: Record<string, unknown>): BranchInput {
 
 function sendBranchError(res: Response, error: unknown): void {
   const message = error instanceof Error ? error.message : "No se ha podido guardar la sucursal.";
-  res.status(/obligatorios|ubicación|radio|zona horaria|no existe/i.test(message) ? 400 : 500).json({ message });
+  if (/obligatorios|ubicación|radio|zona horaria|no existe/i.test(message)) {
+    res.status(400).json({ message });
+    return;
+  }
+  if (hasErrorCode(error, "ER_DUP_ENTRY")) {
+    res.status(409).json({ message: "Ya existe una sucursal con ese nombre." });
+    return;
+  }
+  console.error("[BRANCH] No se pudo completar la operación.");
+  res.status(500).json({ message: "No se ha podido completar la operación con la sucursal." });
+}
+
+function hasErrorCode(error: unknown, code: string): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === code;
 }

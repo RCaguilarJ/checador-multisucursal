@@ -10,12 +10,12 @@ import { authRouter } from "./modules/auth/auth.controller.js";
 
 const app = express();
 
+const isProduction = process.env.NODE_ENV === "production";
 const allowedOrigins = new Set(
   [
-    process.env.FRONTEND_URL || "https://decisive-mediumpurple-lyrebird-95.hostingersite.com",
-    ...(process.env.CORS_ORIGINS || "").split(","),
-    ...(process.env.NODE_ENV === "production" ? [] : ["http://localhost:3000"]),
-  ].map((origin) => origin.trim().replace(/\/$/, "")).filter(Boolean)
+    process.env.FRONTEND_URL,
+    ...(!isProduction ? [...(process.env.CORS_ORIGINS || "").split(","), "http://localhost:3000"] : []),
+  ].map((origin) => origin?.trim().replace(/\/$/, "")).filter((origin): origin is string => Boolean(origin))
 );
 
 app.use(helmet());
@@ -60,7 +60,11 @@ app.get("/api/health", (_req: Request, res: Response) => {
 });
 
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  console.error("[ERROR]", err.message);
+  if (err.message === "Origen no permitido por CORS.") {
+    res.status(403).json({ message: "Origen no permitido." });
+    return;
+  }
+  console.error("[ERROR] Error interno del servidor.");
   res.status(500).json({ message: "Error interno del servidor" });
 });
 

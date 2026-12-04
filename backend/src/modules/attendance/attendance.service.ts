@@ -3,6 +3,7 @@ import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getDbPool } from "../../config/database.js";
+import { getIntegrityHmacSecret } from "../../config/environment.js";
 
 export type CheckInInput = {
   userId: number;
@@ -238,7 +239,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
     checkInLng: input.longitude,
     checkInPhotoSha256: photoSha256,
     previousIntegrityHash,
-    serverSecret: process.env.INTEGRITY_HMAC_SECRET || "dev_secret_change_me",
+    serverSecret: getIntegrityHmacSecret(),
   });
 
   const [insertRes] = await db.query<ResultSetHeader>(

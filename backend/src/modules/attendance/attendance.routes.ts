@@ -77,11 +77,14 @@ attendanceRouter.post(
       const result = await processCheckIn(payload);
       res.status(201).json(result);
     } catch (error) {
-      const message =
-        error instanceof Error
-          ? error.message
-          : "No se ha podido registrar la entrada.";
-      res.status(400).json({ message });
+      const message = error instanceof Error ? error.message : "";
+      const isExpectedValidationError = /usuario no encontrado|sesión no corresponde|aviso de privacidad|coordenadas GPS|sucursal no encontrada|solo puedes registrar|entrada abierta/i.test(message);
+      if (isExpectedValidationError) {
+        res.status(400).json({ message });
+        return;
+      }
+      console.error("[ATTENDANCE] No se pudo registrar la entrada.");
+      res.status(500).json({ message: "No se ha podido registrar la entrada." });
     }
   }
 );

@@ -345,8 +345,8 @@ async function runSeed(): Promise<void> {
   process.exit(0);
 }
 
-runSeed().catch((err) => {
-  console.error("Error ejecutando seed:", err);
+runSeed().catch(() => {
+  console.error("Error ejecutando los datos de demostración. Revisa la configuración y conexión de la base de datos.");
   process.exit(1);
 });
 

@@ -8,9 +8,9 @@ El repositorio contiene dos aplicaciones independientes. Despliega el frontend e
 - **Runtime/package manager:** Node.js 22 / npm
 - **Build command:** `npm run build`
 - **Output directory:** `dist`
-- **Variable de build:** `VITE_API_URL=https://URL_PUBLICA_REAL_DEL_BACKEND`
+- **Variable de build:** `VITE_API_URL=https://playful-mediumblue-goat-90.hostingersite.com`
 
-Sustituye el marcador por la URL HTTPS que Hostinger asigne a la aplicación backend, sin barra final. Vite incorpora esta variable al compilar los archivos estáticos. Cada cambio de `VITE_API_URL` requiere ejecutar otra vez el build y desplegar el frontend.
+Configura esta variable en Hostinger antes de compilar. Vite la incorpora a los archivos estáticos. Si cambia la URL pública del backend, actualiza la variable, ejecuta otra vez el build y despliega el frontend.
 
 ## Backend
 
@@ -23,7 +23,7 @@ Sustituye el marcador por la URL HTTPS que Hostinger asigne a la aplicación bac
 - **Puerto/host:** el servidor usa `process.env.PORT` y escucha en `0.0.0.0`. No fijes un puerto de producción; Hostinger lo asigna.
 - **Health check:** `GET /health` devuelve `{ "status": "ok" }`.
 
-Configura estas variables en hPanel para el backend:
+Configura estas variables en hPanel para el backend. Los nombres marcados con `<...>` son valores que debes proporcionar desde hPanel; no se guardan en el repositorio:
 
 ```text
 NODE_ENV=production
@@ -38,15 +38,15 @@ DB_PASSWORD=<contraseña de MySQL>
 DB_NAME=checador_multisucursal
 ```
 
-`PORT` es leído por el código desde el entorno. Si hPanel lo administra automáticamente, no lo establezcas manualmente. `CORS_ORIGINS` es opcional y sirve para añadir otros orígenes de frontend separados por comas; en producción no se añade `http://localhost:3000`.
+En producción, el backend valida que estén definidas `PORT`, `FRONTEND_URL`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`, `JWT_SECRET` e `INTEGRITY_HMAC_SECRET`; también comprueba los puertos, el origen HTTPS y que ambos secretos tengan al menos 32 caracteres. El proceso informa solo los nombres de las variables ausentes o inválidas, nunca sus valores. `PORT` lo asigna Hostinger y el código lo lee desde el entorno. En producción CORS permite únicamente el origen configurado en `FRONTEND_URL`; `http://localhost:3000` solo se acepta en desarrollo.
 
 ## Base de datos y publicación
 
 La API utiliza MySQL mediante las variables `DB_*`. El esquema debe estar creado y el servidor MySQL debe aceptar conexiones desde la aplicación Hostinger. Este repositorio no tiene un script de migraciones; no ejecutes seeds de demostración en producción.
 
-Después de que Hostinger publique el backend, copia su URL HTTPS pública en `VITE_API_URL`, compila el frontend y despliega de nuevo `frontend/dist`. El origen permitido por CORS es `https://decisive-mediumpurple-lyrebird-95.hostingersite.com` mediante `FRONTEND_URL`.
+Configura `VITE_API_URL=https://playful-mediumblue-goat-90.hostingersite.com` en el frontend antes de compilar y desplegar `frontend/dist`. El origen permitido por CORS es `https://decisive-mediumpurple-lyrebird-95.hostingersite.com` mediante `FRONTEND_URL`.
 
-La URL pública del backend, la configuración DNS/SSL, las variables reales y los permisos de red de MySQL deben configurarse desde hPanel. No se inventa ni se codifica esa URL en el repositorio.
+El dominio configurado para el backend es `https://playful-mediumblue-goat-90.hostingersite.com`. La configuración DNS/SSL, los valores secretos y los permisos de red de MySQL deben configurarse desde hPanel. Los archivos `.env` reales están ignorados por Git y no se incluyen en el despliegue desde el repositorio.
 
 ## Comandos desde la raíz del repositorio
 

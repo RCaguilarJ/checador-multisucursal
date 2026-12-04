@@ -42,8 +42,8 @@ async function bootstrapAdmin() {
 }
 
 bootstrapAdmin()
-  .catch((error: unknown) => {
-    console.error("No se ha podido crear el administrador inicial:", error);
+  .catch(() => {
+    console.error("No se ha podido crear el administrador inicial. Revisa la configuración y conexión de la base de datos.");
     process.exitCode = 1;
   })
   .finally(async () => {
