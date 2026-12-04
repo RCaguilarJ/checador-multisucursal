@@ -17,6 +17,7 @@ Sustituye el marcador por la URL HTTPS que Hostinger asigne a la aplicación bac
 - **Root directory:** `backend`
 - **Runtime/package manager:** Node.js 22 / npm
 - **Build command:** `npm run build`
+- **Build output:** `dist/`
 - **Entry file compilado:** `dist/server.js` (fuente: `src/server.ts`)
 - **Start script:** `npm start` (`node dist/server.js`)
 - **Puerto/host:** el servidor usa `process.env.PORT` y escucha en `0.0.0.0`. No fijes un puerto de producción; Hostinger lo asigna.

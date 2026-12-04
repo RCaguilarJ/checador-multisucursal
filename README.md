@@ -29,7 +29,7 @@ El proyecto contiene dos aplicaciones. La carpeta `frontend` se publica como sit
 - `JWT_SECRET` e `INTEGRITY_HMAC_SECRET` deben ser secretos aleatorios distintos de al menos 32 caracteres. No los guardes en Git.
 - `CORS_ORIGINS` es opcional y acepta orígenes separados por comas. `http://localhost:3000` solo se autoriza fuera de `production`.
 
-Usa `backend/src/env.example` como referencia; no subas ni reemplaces el `backend/.env` local. En Hostinger introduce los valores reales en la configuración de variables de entorno. La base de datos debe aceptar conexiones desde el backend; `127.0.0.1` solo funcionará si MySQL está en el mismo servidor/entorno.
+Usa `backend/.env.example` como referencia; no subas ni reemplaces el `backend/.env` local. En Hostinger introduce los valores reales en la configuración de variables de entorno. La base de datos debe aceptar conexiones desde el backend; `127.0.0.1` solo funcionará si MySQL está en el mismo servidor/entorno.
 
 ### Frontend
 
