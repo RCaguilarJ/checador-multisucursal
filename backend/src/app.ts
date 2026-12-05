@@ -9,6 +9,7 @@ import { authRouter } from "./modules/auth/auth.controller.js";
 
 
 const app = express();
+app.set("trust proxy", 1);
 
 const isProduction = process.env.NODE_ENV === "production";
 const allowedOrigins = new Set(
