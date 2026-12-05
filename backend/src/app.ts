@@ -18,22 +18,25 @@ const allowedOrigins = new Set(
   ].map((origin) => origin?.trim().replace(/\/$/, "")).filter((origin): origin is string => Boolean(origin))
 );
 
+// CORS debe ejecutarse antes de Helmet, el limitador y las rutas para que
+// tanto el preflight OPTIONS como los errores de la API incluyan las cabeceras.
+const corsMiddleware = cors({
+  origin(origin, callback) {
+    if (!origin || allowedOrigins.has(origin.replace(/\/$/, ""))) {
+      callback(null, true);
+      return;
+    }
+    callback(null, false);
+  },
+  credentials: true,
+  methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+  allowedHeaders: ["Content-Type", "Authorization"],
+  optionsSuccessStatus: 204,
+});
+
+app.use(corsMiddleware);
+app.options("/{*path}", corsMiddleware);
 app.use(helmet());
-app.use(
-  cors({
-    origin(origin, callback) {
-      if (!origin || allowedOrigins.has(origin.replace(/\/$/, ""))) {
-        callback(null, true);
-        return;
-      }
-      callback(new Error("Origen no permitido por CORS."));
-    },
-    credentials: true,
-    methods: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allowedHeaders: ["Content-Type", "Authorization"],
-    optionsSuccessStatus: 204,
-  })
-);
 
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -60,10 +63,6 @@ app.get("/api/health", (_req: Request, res: Response) => {
 });
 
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
-  if (err.message === "Origen no permitido por CORS.") {
-    res.status(403).json({ message: "Origen no permitido." });
-    return;
-  }
   console.error("[ERROR] Error interno del servidor.");
   res.status(500).json({ message: "Error interno del servidor" });
 });
