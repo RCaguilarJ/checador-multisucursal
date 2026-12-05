@@ -9,13 +9,13 @@ try {
   process.exit(1);
 }
 
-const PORT = process.env.NODE_ENV === "production"
-  ? Number(process.env.PORT)
-  : Number(process.env.PORT) || 4000;
-const HOST = process.env.NODE_ENV === "production"
-  ? "0.0.0.0"
-  : process.env.HOST || "0.0.0.0";
+const configuredPort = process.env.PORT?.trim();
+const PORT = configuredPort ? Number(configuredPort) : 3000;
+if (!Number.isInteger(PORT) || PORT <= 0 || PORT > 65535) {
+  console.error("[CONFIG] PORT debe ser un número entero válido entre 1 y 65535.");
+  process.exit(1);
+}
 
-app.listen(PORT, HOST, () => {
-  console.log(`Servidor escuchando en ${HOST}:${PORT}`);
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Servidor escuchando en 0.0.0.0:${PORT}`);
 });

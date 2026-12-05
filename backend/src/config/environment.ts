@@ -1,5 +1,4 @@
 const REQUIRED_PRODUCTION_VARIABLES = [
-  "PORT",
   "FRONTEND_URL",
   "DB_HOST",
   "DB_PORT",
@@ -18,9 +17,6 @@ export function validateRuntimeEnvironment(): void {
 
   if (process.env.JWT_SECRET && process.env.JWT_SECRET.length < 32) invalid.push("JWT_SECRET (minimum 32 characters)");
   if (process.env.INTEGRITY_HMAC_SECRET && process.env.INTEGRITY_HMAC_SECRET.length < 32) invalid.push("INTEGRITY_HMAC_SECRET (minimum 32 characters)");
-
-  const port = Number(process.env.PORT);
-  if (process.env.PORT && (!Number.isInteger(port) || port < 1 || port > 65535)) invalid.push("PORT (invalid port number)");
 
   const dbPort = Number(process.env.DB_PORT);
   if (process.env.DB_PORT && (!Number.isInteger(dbPort) || dbPort < 1 || dbPort > 65535)) invalid.push("DB_PORT (invalid port number)");

@@ -38,6 +38,10 @@ app.use(corsMiddleware);
 app.options("/{*path}", corsMiddleware);
 app.use(helmet());
 
+app.get("/health", (_req: Request, res: Response) => {
+  res.status(200).json({ status: "ok" });
+});
+
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 200,
@@ -50,10 +54,6 @@ app.use("/api", apiLimiter);
 app.use(express.json({ limit: "1mb" }));
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/attendance", attendanceRouter);
-
-app.get("/health", (_req: Request, res: Response) => {
-  res.status(200).json({ status: "ok" });
-});
 
 app.get("/api/health", (_req: Request, res: Response) => {
   res.status(200).json({
