@@ -15,18 +15,45 @@ export type AuthUser = {
   branchName: string | null;
 };
 
-type UserRow = RowDataPacket & {
+export type LoginUserRow = RowDataPacket & {
   id: number;
   employee_code: string;
   full_name: string;
-  email: string;
-  password_hash: string;
+  email: string | null;
+  password_hash: string | null;
   role: UserRole;
   branch_id: number | null;
   branch_name: string | null;
+  is_active: number | boolean;
+};
+type UserRow = LoginUserRow;
+
+export type LoginStage = "database_query" | "password_compare" | "token_generation";
+
+export class InvalidCredentialsError extends Error {
+  constructor() {
+    super("El correo electrónico o la contraseña no son correctos.");
+    this.name = "InvalidCredentialsError";
+  }
+}
+
+export class LoginFlowError extends Error {
+  constructor(
+    readonly stage: LoginStage,
+    readonly originalError: unknown,
+  ) {
+    super("No se pudo completar el inicio de sesión.");
+    this.name = "LoginFlowError";
+  }
+}
+
+export type LoginDependencies = {
+  findUserByEmail: (email: string) => Promise<LoginUserRow | null>;
+  comparePassword: (password: string, passwordHash: string) => Promise<boolean>;
+  createToken: (user: AuthUser) => string;
 };
 
-function getJwtSecret(): string {
+export function getJwtSecret(): string {
   const secret = process.env.JWT_SECRET;
   if (!secret || secret.length < 32) {
     throw new Error("Configura JWT_SECRET con una clave aleatoria de al menos 32 caracteres.");
@@ -39,38 +66,65 @@ function toAuthUser(row: UserRow): AuthUser {
     id: Number(row.id),
     employeeCode: String(row.employee_code),
     fullName: String(row.full_name),
-    email: String(row.email),
+    email: row.email ?? "",
     role: row.role,
     branchId: row.branch_id === null ? null : Number(row.branch_id),
     branchName: row.branch_name === null ? null : String(row.branch_name),
   };
 }
 
+export async function loginWithDependencies(email: string, password: string, dependencies: LoginDependencies): Promise<{
+  user: AuthUser;
+  token: string;
+}> {
+  let stage: LoginStage = "database_query";
+  try {
+    const row = await dependencies.findUserByEmail(email.trim());
+    if (!row || !row.is_active || !row.email || !row.password_hash) {
+      throw new InvalidCredentialsError();
+    }
+
+    stage = "password_compare";
+    if (!(await dependencies.comparePassword(password, row.password_hash))) {
+      throw new InvalidCredentialsError();
+    }
+
+    const user = toAuthUser(row);
+    stage = "token_generation";
+    const token = dependencies.createToken(user);
+    return { user, token };
+  } catch (error) {
+    if (error instanceof InvalidCredentialsError) throw error;
+    throw new LoginFlowError(stage, error);
+  }
+}
+
 export async function login(email: string, password: string): Promise<{
   user: AuthUser;
   token: string;
 }> {
-  const [rows] = await getDbPool().query<UserRow[]>(
-    `SELECT u.id, u.employee_code, u.full_name, u.email, u.password_hash,
-            u.role, u.branch_id, b.name AS branch_name
-     FROM users u
-     LEFT JOIN branches b ON b.id = u.branch_id
-     WHERE LOWER(u.email) = LOWER(?) AND u.is_active = TRUE
-     LIMIT 1`,
-    [email.trim()]
-  );
-  const row = rows[0];
-  if (!row || !(await bcrypt.compare(password, String(row.password_hash)))) {
-    throw new Error("El correo electrónico o la contraseña no son correctos.");
-  }
-
-  const user = toAuthUser(row);
-  const token = jwt.sign(
-    { role: user.role },
-    getJwtSecret(),
-    { subject: String(user.id), expiresIn: "8h" }
-  );
-  return { user, token };
+  return loginWithDependencies(email, password, {
+    async findUserByEmail(identifier) {
+      const [rows] = await getDbPool().query<LoginUserRow[]>(
+        `SELECT u.id, u.employee_code, u.full_name, u.email, u.password_hash,
+                u.role, u.branch_id, b.name AS branch_name, u.is_active
+         FROM users u
+         LEFT JOIN branches b ON b.id = u.branch_id
+         WHERE LOWER(u.email) = LOWER(?) AND u.is_active = TRUE
+         LIMIT 1`,
+        [identifier]
+      );
+      return rows[0] ?? null;
+    },
+    comparePassword: (plainText, passwordHash) => bcrypt.compare(plainText, passwordHash),
+    createToken(user) {
+      return jwt.sign(
+        { role: user.role },
+        getJwtSecret(),
+        { subject: String(user.id), expiresIn: "8h" }
+      );
+    },
+  });
 }
 
 export async function getUserById(userId: number): Promise<AuthUser | null> {

@@ -1,5 +1,5 @@
 ﻿import { Router, type Request, type Response } from "express";
-import { createBranch, createManagedUser, deleteBranch, deleteManagedUser, getUserById, listActiveBranches, listBranches, listManagedUsers, login, updateBranch, updateManagedUser, verifyToken, type BranchInput, type ManagedUserInput } from "./auth.service.js";
+import { createBranch, createManagedUser, deleteBranch, deleteManagedUser, getUserById, InvalidCredentialsError, listActiveBranches, listBranches, listManagedUsers, LoginFlowError, login, updateBranch, updateManagedUser, verifyToken, type BranchInput, type ManagedUserInput } from "./auth.service.js";
 import { allowRoles, requireAuth } from "./auth.middleware.js";
 import { getDbPool } from "../../config/database.js";
 
@@ -16,11 +16,31 @@ authRouter.post("/login", async (req: Request, res: Response) => {
   try {
     res.json(await login(email, password));
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith("El correo")) {
+    if (error instanceof InvalidCredentialsError) {
       res.status(401).json({ message: "El correo electrónico o la contraseña no son correctos." });
       return;
     }
-    console.error("[AUTH] No se pudo completar el inicio de sesión.");
+
+    const originalError = error instanceof LoginFlowError ? error.originalError : error;
+    const errorObject = originalError instanceof Error ? originalError : null;
+    const codeValue = originalError && typeof originalError === "object" && "code" in originalError
+      ? originalError.code
+      : undefined;
+    const safeCode = typeof codeValue === "string" && /^[A-Z0-9_]+$/i.test(codeValue)
+      ? codeValue
+      : undefined;
+    const redact = (value: string) => value
+      .replace(/(\b(?:password|passwd|pwd|db_password|jwt_secret|integrity_hmac_secret|token|secret)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1[REDACTED]")
+      .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [REDACTED]")
+      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[REDACTED_TOKEN]");
+
+    console.error("[AUTH] Error de login", {
+      stage: error instanceof LoginFlowError ? error.stage : "login_handler",
+      name: errorObject?.name ?? typeof originalError,
+      message: errorObject ? redact(errorObject.message) : "Excepción que no es una instancia de Error.",
+      code: safeCode,
+      stack: errorObject?.stack ? redact(errorObject.stack) : undefined,
+    });
     res.status(500).json({ message: "No se ha podido iniciar sesión." });
   }
 });
