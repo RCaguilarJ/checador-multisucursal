@@ -1,7 +1,11 @@
-﻿import "dotenv/config";
+import dotenv from "dotenv";
 import { createRequire } from "node:module";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getDbPool } from "./config/database.js";
+
+if (process.env.NODE_ENV !== "production") {
+  dotenv.config();
+}
 
 const require = createRequire(import.meta.url);
 const bcrypt = require("bcryptjs") as {

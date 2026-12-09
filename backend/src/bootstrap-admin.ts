@@ -1,7 +1,11 @@
-﻿import "dotenv/config";
+import dotenv from "dotenv";
 import bcrypt from "bcryptjs";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getDbPool } from "./config/database.js";
+
+if (process.env.NODE_ENV !== "production") {
+  dotenv.config();
+}
 
 async function bootstrapAdmin() {
   const email = process.env.ADMIN_EMAIL?.trim();
@@ -10,7 +14,7 @@ async function bootstrapAdmin() {
   const employeeCode = process.env.ADMIN_EMPLOYEE_CODE?.trim() || "ADMIN-0001";
 
   if (!email || !password || password.length < 12) {
-    throw new Error("Define ADMIN_EMAIL y una ADMIN_PASSWORD de al menos 12 caracteres en backend/.env.");
+    throw new Error("Define ADMIN_EMAIL y una ADMIN_PASSWORD de al menos 12 caracteres en el entorno.");
   }
 
   const db = getDbPool();

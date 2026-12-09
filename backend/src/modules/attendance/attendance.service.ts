@@ -4,6 +4,7 @@ import { createHash, createHmac } from "node:crypto";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getDbPool } from "../../config/database.js";
 import { getIntegrityHmacSecret } from "../../config/environment.js";
+import { CURRENT_PRIVACY_NOTICE_VERSION } from "../auth/auth.service.js";
 
 export type CheckInInput = {
   userId: number;
@@ -28,6 +29,13 @@ export type CheckInResult = {
   lateMinutes: number;
   integrityHash: string;
 };
+
+export class AttendanceValidationError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AttendanceValidationError";
+  }
+}
 
 function isWithinGeofence(
   point: { latitude: number; longitude: number },
@@ -102,7 +110,7 @@ async function resolveEmployee(
 
   if (input.userId > 0) {
     const [rows] = await db.query<RowDataPacket[]>(
-      `SELECT id, full_name, privacy_notice_accepted_at, role, branch_id
+      `SELECT id, full_name, privacy_notice_accepted_at, privacy_notice_version, role, branch_id
        FROM users
        WHERE id = ? AND is_active = TRUE
        LIMIT 1`,
@@ -115,7 +123,8 @@ async function resolveEmployee(
     return {
       id: Number(user.id),
       fullName: String(user.full_name),
-      privacyAccepted: Boolean(user.privacy_notice_accepted_at),
+      privacyAccepted: Boolean(user.privacy_notice_accepted_at)
+        && user.privacy_notice_version === CURRENT_PRIVACY_NOTICE_VERSION,
       role: String(user.role),
       branchId: user.branch_id === null ? null : Number(user.branch_id),
     };
@@ -160,6 +169,18 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
     geofenceRadiusMeters: Number(branchRow.geofence_radius_meters),
   };
 
+  const { distanceMeters, withinGeofence } = isWithinGeofence(
+    { latitude: input.latitude, longitude: input.longitude },
+    { latitude: branch.latitude, longitude: branch.longitude },
+    branch.geofenceRadiusMeters
+  );
+
+  if (!withinGeofence) {
+    throw new AttendanceValidationError(
+      `Estás a ${Math.round(distanceMeters)} m de «${branch.name}» y el radio permitido es de ${branch.geofenceRadiusMeters} m. Actualiza tu ubicación cuando estés en la sucursal.`
+    );
+  }
+
   if (employee.role === "EMPLOYEE" && employee.branchId !== branch.id) {
     throw new Error("Solo puedes registrar la asistencia en tu centro de trabajo asignado.");
   }
@@ -177,13 +198,6 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
   if (openRows.length > 0) {
     throw new Error("Ya existe una entrada abierta hoy sin registrar salida.");
   }
-
-  // Geocerca calculada estrictamente en servidor
-  const { distanceMeters, withinGeofence } = isWithinGeofence(
-    { latitude: input.latitude, longitude: input.longitude },
-    { latitude: branch.latitude, longitude: branch.longitude },
-    branch.geofenceRadiusMeters
-  );
 
   // Buscar turno programado del día y tolerancia
   const [schedRows] = await db.query<RowDataPacket[]>(

@@ -13,7 +13,10 @@ export type AuthUser = {
   role: UserRole;
   branchId: number | null;
   branchName: string | null;
+  privacyNoticeAccepted: boolean;
 };
+
+export const CURRENT_PRIVACY_NOTICE_VERSION = "v1.0-2027";
 
 export type LoginUserRow = RowDataPacket & {
   id: number;
@@ -25,6 +28,8 @@ export type LoginUserRow = RowDataPacket & {
   branch_id: number | null;
   branch_name: string | null;
   is_active: number | boolean;
+  privacy_notice_accepted_at?: Date | string | null;
+  privacy_notice_version?: string | null;
 };
 type UserRow = LoginUserRow;
 
@@ -70,6 +75,8 @@ function toAuthUser(row: UserRow): AuthUser {
     role: row.role,
     branchId: row.branch_id === null ? null : Number(row.branch_id),
     branchName: row.branch_name === null ? null : String(row.branch_name),
+    privacyNoticeAccepted: Boolean(row.privacy_notice_accepted_at)
+      && row.privacy_notice_version === CURRENT_PRIVACY_NOTICE_VERSION,
   };
 }
 
@@ -107,7 +114,8 @@ export async function login(email: string, password: string): Promise<{
     async findUserByEmail(identifier) {
       const [rows] = await getDbPool().query<LoginUserRow[]>(
         `SELECT u.id, u.employee_code, u.full_name, u.email, u.password_hash,
-                u.role, u.branch_id, b.name AS branch_name, u.is_active
+                u.role, u.branch_id, b.name AS branch_name, u.is_active,
+                u.privacy_notice_accepted_at, u.privacy_notice_version
          FROM users u
          LEFT JOIN branches b ON b.id = u.branch_id
          WHERE LOWER(u.email) = LOWER(?) AND u.is_active = TRUE
@@ -130,7 +138,8 @@ export async function login(email: string, password: string): Promise<{
 export async function getUserById(userId: number): Promise<AuthUser | null> {
   const [rows] = await getDbPool().query<UserRow[]>(
     `SELECT u.id, u.employee_code, u.full_name, u.email, u.password_hash,
-            u.role, u.branch_id, b.name AS branch_name
+            u.role, u.branch_id, b.name AS branch_name,
+            u.privacy_notice_accepted_at, u.privacy_notice_version
      FROM users u
      LEFT JOIN branches b ON b.id = u.branch_id
      WHERE u.id = ? AND u.is_active = TRUE
@@ -138,6 +147,15 @@ export async function getUserById(userId: number): Promise<AuthUser | null> {
     [userId]
   );
   return rows[0] ? toAuthUser(rows[0]) : null;
+}
+
+export async function acceptCurrentPrivacyNotice(userId: number): Promise<void> {
+  await getDbPool().execute(
+    `UPDATE users
+     SET privacy_notice_accepted_at = NOW(), privacy_notice_version = ?
+     WHERE id = ? AND role = 'EMPLOYEE' AND is_active = TRUE`,
+    [CURRENT_PRIVACY_NOTICE_VERSION, userId]
+  );
 }
 
 export function verifyToken(token: string): { userId: number; role: UserRole } {
@@ -171,7 +189,8 @@ type ManagedUserRow = UserRow & { is_active: number | boolean };
 export async function listManagedUsers(): Promise<ManagedUser[]> {
   const [rows] = await getDbPool().query<ManagedUserRow[]>(
     `SELECT u.id, u.employee_code, u.full_name, u.email, u.password_hash,
-            u.role, u.branch_id, b.name AS branch_name, u.is_active
+            u.role, u.branch_id, b.name AS branch_name, u.is_active,
+            u.privacy_notice_accepted_at, u.privacy_notice_version
      FROM users u
      LEFT JOIN branches b ON b.id = u.branch_id
      WHERE u.role IN ('ADMIN', 'MANAGER', 'EMPLOYEE')
@@ -314,7 +333,8 @@ export async function updateManagedUser(userId: number, input: ManagedUserInput)
 async function getManagedUserById(userId: number): Promise<ManagedUser | null> {
   const [rows] = await getDbPool().query<ManagedUserRow[]>(
     `SELECT u.id, u.employee_code, u.full_name, u.email, u.password_hash,
-            u.role, u.branch_id, b.name AS branch_name, u.is_active
+            u.role, u.branch_id, b.name AS branch_name, u.is_active,
+            u.privacy_notice_accepted_at, u.privacy_notice_version
      FROM users u LEFT JOIN branches b ON b.id = u.branch_id WHERE u.id = ? LIMIT 1`,
     [userId]
   );

@@ -31,12 +31,18 @@ function estimateDistanceMeters(
 
 export function EmployeeCheckView({
   user,
+  onLogout,
 }: {
-  user: { id: number; fullName: string; employeeCode: string; branchId: number | null };
+  user: { id: number; fullName: string; employeeCode: string; branchId: number | null; privacyNoticeAccepted: boolean };
+  onLogout: () => void;
 }) {
   const [selectedBranchId, setSelectedBranchId] = useState<number>(user.branchId ?? 1);
   const [branches, setBranches] = useState<BranchOption[]>(DEFAULT_BRANCHES);
   const [branchesError, setBranchesError] = useState("");
+  const [privacyAccepted, setPrivacyAccepted] = useState(user.privacyNoticeAccepted);
+  const [privacyChecked, setPrivacyChecked] = useState(false);
+  const [privacySubmitting, setPrivacySubmitting] = useState(false);
+  const [privacyError, setPrivacyError] = useState("");
   const [submittingType, setSubmittingType] = useState<"check-in" | "check-out" | null>(
     null
   );
@@ -46,14 +52,41 @@ export function EmployeeCheckView({
   } | null>(null);
 
   const camera = useCamera();
-  const geo = useGeolocation(true);
+  const geo = useGeolocation(false);
+  const startCamera = camera.startCamera;
+  const stopCamera = camera.stopCamera;
+  const refreshLocation = geo.refreshLocation;
 
   const selectedBranch = branches.find((b) => b.id === (user.branchId ?? selectedBranchId)) || branches[0];
 
   useEffect(() => {
-    void camera.startCamera();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    if (privacyAccepted) {
+      void startCamera();
+      void refreshLocation();
+    }
+  }, [privacyAccepted, refreshLocation, startCamera]);
+
+  useEffect(() => () => stopCamera(), [stopCamera]);
+
+  const acceptPrivacyNotice = async () => {
+    if (!privacyChecked || privacySubmitting) return;
+    setPrivacyError("");
+    setPrivacySubmitting(true);
+    try {
+      const token = localStorage.getItem("token") || "";
+      const response = await fetch(apiEndpoint("/api/v1/auth/privacy-notice/accept"), {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.message || "No se ha podido guardar la aceptación.");
+      setPrivacyAccepted(true);
+    } catch (error) {
+      setPrivacyError(error instanceof Error ? error.message : "No se ha podido guardar la aceptación.");
+    } finally {
+      setPrivacySubmitting(false);
+    }
+  };
 
   useEffect(() => {
     fetch(apiEndpoint("/api/v1/auth/public/branches")).then(response => response.json()).then(data => {
@@ -87,6 +120,19 @@ export function EmployeeCheckView({
     }
     if (!selectedBranch) {
       setFeedback({ type: "error", message: "No hay una sucursal activa configurada." });
+      return;
+    }
+    const currentDistance = estimateDistanceMeters(
+      currentGeo.latitude,
+      currentGeo.longitude,
+      selectedBranch.latitude,
+      selectedBranch.longitude,
+    );
+    if (currentDistance > selectedBranch.geofenceRadiusMeters) {
+      setFeedback({
+        type: "error",
+        message: `Estás a ${currentDistance} m de «${selectedBranch.name}» y el radio permitido es de ${selectedBranch.geofenceRadiusMeters} m. Actualiza tu ubicación cuando estés en la sucursal.`,
+      });
       return;
     }
 
@@ -141,6 +187,7 @@ export function EmployeeCheckView({
   };
 
   return (
+    <>
     <section className="max-w-md mx-auto bg-slate-900 border border-slate-800 rounded-2xl p-5 space-y-4 shadow-xl">
       <div className="flex items-center justify-between gap-2">
         <div>
@@ -181,6 +228,11 @@ export function EmployeeCheckView({
             >
               {insideGeofencePreview ? "Dentro de la zona" : "Fuera de la zona"} ·{" "}
               {distanceMeters} m (margen de error: ±{geo.position.accuracyMeters} m)
+            </p>
+          )}
+          {geo.status === "ready" && distanceMeters !== null && selectedBranch && !insideGeofencePreview && (
+            <p role="status" className="mt-1 text-xs text-amber-300">
+              Para fichar, debes estar dentro del radio de {selectedBranch.geofenceRadiusMeters} m de esta sucursal.
             </p>
           )}
         </div>
@@ -252,7 +304,7 @@ export function EmployeeCheckView({
       <div className="grid grid-cols-2 gap-3 pt-1">
         <button
           type="button"
-          disabled={submittingType !== null}
+          disabled={submittingType !== null || !privacyAccepted || !insideGeofencePreview}
           onClick={() => void handleAttendanceSubmit("check-in")}
           className="py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-sm transition cursor-pointer"
         >
@@ -260,7 +312,7 @@ export function EmployeeCheckView({
         </button>
         <button
           type="button"
-          disabled={submittingType !== null}
+          disabled={submittingType !== null || !privacyAccepted || !insideGeofencePreview}
           onClick={() => void handleAttendanceSubmit("check-out")}
           className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white font-semibold text-sm border border-slate-700 transition cursor-pointer"
         >
@@ -280,6 +332,42 @@ export function EmployeeCheckView({
         </div>
       )}
     </section>
+    {!privacyAccepted && (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="presentation">
+        <section
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="privacy-notice-title"
+          className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-2xl border border-slate-700 bg-slate-950 p-6 text-slate-100 shadow-2xl"
+        >
+          <p className="text-xs font-semibold uppercase tracking-widest text-emerald-400">Versión vigente v1.0-2027</p>
+          <h2 id="privacy-notice-title" className="mt-2 text-xl font-bold">Aviso de privacidad para el control de asistencia</h2>
+          <div className="mt-4 space-y-3 text-sm leading-6 text-slate-300">
+            <p>Para registrar y verificar la asistencia, el sistema trata tu nombre, código de empleado y centro de trabajo, además de la fecha y hora del registro.</p>
+            <p>Al fichar, el sistema solicita tu ubicación GPS y una fotografía en directo. También genera una huella digital SHA-256 asociada al registro para comprobar su integridad.</p>
+            <p>Estos datos se utilizan para gestionar y verificar la asistencia, validar que el fichaje se realiza en el centro asignado y conservar la integridad de los registros. La cámara y la ubicación solo se activan después de aceptar este aviso.</p>
+            <p>Para consultar el domicilio del responsable, los plazos de conservación, posibles transferencias, las opciones para limitar el uso de tus datos y los medios para ejercer tus derechos de acceso, rectificación, cancelación u oposición, solicita el aviso integral a Administración antes de aceptar.</p>
+          </div>
+          <label className="mt-5 flex cursor-pointer items-start gap-3 rounded-xl border border-slate-700 bg-slate-900 p-3 text-sm text-slate-200">
+            <input
+              type="checkbox"
+              checked={privacyChecked}
+              onChange={(event) => setPrivacyChecked(event.target.checked)}
+              className="mt-1 h-4 w-4 accent-emerald-500"
+            />
+            <span>He leído el aviso de privacidad vigente y consiento el tratamiento descrito para registrar mi asistencia.</span>
+          </label>
+          {privacyError && <p role="alert" className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">{privacyError}</p>}
+          <div className="mt-5 flex flex-wrap justify-end gap-3">
+            <button type="button" onClick={onLogout} className="rounded-lg border border-slate-700 px-4 py-2.5 text-sm text-slate-200 hover:bg-slate-900">No acepto · Cerrar sesión</button>
+            <button type="button" disabled={!privacyChecked || privacySubmitting} onClick={() => void acceptPrivacyNotice()} className="rounded-lg bg-emerald-500 px-4 py-2.5 text-sm font-bold text-slate-950 disabled:cursor-not-allowed disabled:opacity-40">
+              {privacySubmitting ? "Guardando…" : "Aceptar y continuar"}
+            </button>
+          </div>
+        </section>
+      </div>
+    )}
+    </>
   );
 }
 

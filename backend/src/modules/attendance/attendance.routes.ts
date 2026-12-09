@@ -1,6 +1,6 @@
 ﻿import { Router, type Request, type Response } from "express";
 import multer from "multer";
-import { processCheckIn, type CheckInInput } from "./attendance.service.js";
+import { AttendanceValidationError, processCheckIn, type CheckInInput } from "./attendance.service.js";
 import { allowRoles, requireAuth } from "../auth/auth.middleware.js";
 
 const upload = multer({
@@ -78,12 +78,17 @@ attendanceRouter.post(
       res.status(201).json(result);
     } catch (error) {
       const message = error instanceof Error ? error.message : "";
-      const isExpectedValidationError = /usuario no encontrado|sesión no corresponde|aviso de privacidad|coordenadas GPS|sucursal no encontrada|solo puedes registrar|entrada abierta/i.test(message);
+      const isExpectedValidationError = error instanceof AttendanceValidationError
+        || /usuario no encontrado|sesión no corresponde|aviso de privacidad|coordenadas GPS|sucursal no encontrada|solo puedes registrar|entrada abierta/i.test(message);
       if (isExpectedValidationError) {
         res.status(400).json({ message });
         return;
       }
-      console.error("[ATTENDANCE] No se pudo registrar la entrada.");
+      const errorCode = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      console.error("[ATTENDANCE] No se pudo registrar la entrada.", {
+        name: error instanceof Error ? error.name : typeof error,
+        code: typeof errorCode === "string" && /^[A-Z0-9_]+$/i.test(errorCode) ? errorCode : undefined,
+      });
       res.status(500).json({ message: "No se ha podido registrar la entrada." });
     }
   }

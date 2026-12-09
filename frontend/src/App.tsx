@@ -13,6 +13,7 @@ type User = {
   role: "ADMIN" | "MANAGER" | "EMPLOYEE" | "KIOSK";
   branchId: number | null;
   branchName: string | null;
+  privacyNoticeAccepted: boolean;
 };
 
 async function readResponse(response: Response) {
@@ -126,7 +127,8 @@ export default function App() {
       <main className="flex-1 p-4 md:p-6 max-w-6xl w-full mx-auto">
         {isEmployee && (
           <EmployeeCheckView
-            user={{ id: user.id, fullName: user.fullName, employeeCode: user.employeeCode, branchId: user.branchId }}
+            user={{ id: user.id, fullName: user.fullName, employeeCode: user.employeeCode, branchId: user.branchId, privacyNoticeAccepted: user.privacyNoticeAccepted }}
+            onLogout={handleLogout}
           />
         )}
         {isAdmin && <AdminPanel />}

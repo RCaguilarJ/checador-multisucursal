@@ -1,9 +1,21 @@
 ﻿import { Router, type Request, type Response } from "express";
-import { createBranch, createManagedUser, deleteBranch, deleteManagedUser, getUserById, InvalidCredentialsError, listActiveBranches, listBranches, listManagedUsers, LoginFlowError, login, updateBranch, updateManagedUser, verifyToken, type BranchInput, type ManagedUserInput } from "./auth.service.js";
+import { acceptCurrentPrivacyNotice, createBranch, createManagedUser, deleteBranch, deleteManagedUser, getUserById, InvalidCredentialsError, listActiveBranches, listBranches, listManagedUsers, LoginFlowError, login, updateBranch, updateManagedUser, verifyToken, type BranchInput, type ManagedUserInput } from "./auth.service.js";
 import { allowRoles, requireAuth } from "./auth.middleware.js";
 import { getDbPool } from "../../config/database.js";
 
 export const authRouter = Router();
+
+export function loginFailureHttpStatus(error: unknown): 401 | 500 {
+  return error instanceof InvalidCredentialsError ? 401 : 500;
+}
+
+export function sanitizeAuthErrorText(value: string): string {
+  return value
+    .replace(/\b(?:mysql|mariadb):\/\/[^\s'"<>]+/gi, "[REDACTED_CONNECTION_STRING]")
+    .replace(/(\b(?:password|passwd|pwd|db_password|jwt_secret|integrity_hmac_secret|token|secret)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1[REDACTED]")
+    .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [REDACTED]")
+    .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[REDACTED_TOKEN]");
+}
 
 authRouter.post("/login", async (req: Request, res: Response) => {
   const email = typeof req.body.email === "string" ? req.body.email.trim() : "";
@@ -16,7 +28,7 @@ authRouter.post("/login", async (req: Request, res: Response) => {
   try {
     res.json(await login(email, password));
   } catch (error) {
-    if (error instanceof InvalidCredentialsError) {
+    if (loginFailureHttpStatus(error) === 401) {
       res.status(401).json({ message: "El correo electrónico o la contraseña no son correctos." });
       return;
     }
@@ -29,19 +41,24 @@ authRouter.post("/login", async (req: Request, res: Response) => {
     const safeCode = typeof codeValue === "string" && /^[A-Z0-9_]+$/i.test(codeValue)
       ? codeValue
       : undefined;
-    const redact = (value: string) => value
-      .replace(/(\b(?:password|passwd|pwd|db_password|jwt_secret|integrity_hmac_secret|token|secret)\b\s*[:=]\s*)(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi, "$1[REDACTED]")
-      .replace(/\bBearer\s+[^\s,;]+/gi, "Bearer [REDACTED]")
-      .replace(/\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b/g, "[REDACTED_TOKEN]");
-
     console.error("[AUTH] Error de login", {
       stage: error instanceof LoginFlowError ? error.stage : "login_handler",
       name: errorObject?.name ?? typeof originalError,
-      message: errorObject ? redact(errorObject.message) : "Excepción que no es una instancia de Error.",
+      message: errorObject ? sanitizeAuthErrorText(errorObject.message) : "Excepción que no es una instancia de Error.",
       code: safeCode,
-      stack: errorObject?.stack ? redact(errorObject.stack) : undefined,
+      stack: errorObject?.stack ? sanitizeAuthErrorText(errorObject.stack) : undefined,
     });
     res.status(500).json({ message: "No se ha podido iniciar sesión." });
+  }
+});
+
+authRouter.post("/privacy-notice/accept", requireAuth, allowRoles("EMPLOYEE"), async (req: Request, res: Response) => {
+  try {
+    await acceptCurrentPrivacyNotice(req.authUser!.id);
+    res.json({ privacyNoticeAccepted: true });
+  } catch {
+    console.error("[AUTH] No se pudo guardar la aceptación del aviso de privacidad.");
+    res.status(500).json({ message: "No se ha podido guardar la aceptación. Inténtalo de nuevo." });
   }
 });
 

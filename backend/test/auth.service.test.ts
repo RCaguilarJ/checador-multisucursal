@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import bcrypt from "bcryptjs";
+import { loginFailureHttpStatus, sanitizeAuthErrorText } from "../src/modules/auth/auth.controller.ts";
 import {
   InvalidCredentialsError,
+  CURRENT_PRIVACY_NOTICE_VERSION,
   LoginFlowError,
   getJwtSecret,
   loginWithDependencies,
@@ -14,6 +16,8 @@ type UserOverrides = {
   email?: string | null;
   password_hash?: string | null;
   is_active?: number | boolean;
+  privacy_notice_accepted_at?: Date | string | null;
+  privacy_notice_version?: string | null;
 };
 
 function makeUser(overrides: UserOverrides = {}): LoginUserRow {
@@ -66,11 +70,30 @@ test("permite el login con correo válido y hash bcrypt correcto", async () => {
   assert.equal(tokenWasCreated, true);
 });
 
+test("indica que falta aceptar la versión vigente del aviso al iniciar sesión", async () => {
+  const user = makeUser({
+    privacy_notice_accepted_at: new Date(),
+    privacy_notice_version: "version-antigua",
+  });
+  const result = await loginWithDependencies("login-test@example.invalid", "password", makeDependencies(user));
+  assert.equal(result.user.privacyNoticeAccepted, false);
+});
+
+test("reconoce la aceptación de la versión vigente del aviso", async () => {
+  const user = makeUser({
+    privacy_notice_accepted_at: new Date(),
+    privacy_notice_version: CURRENT_PRIVACY_NOTICE_VERSION,
+  });
+  const result = await loginWithDependencies("login-test@example.invalid", "password", makeDependencies(user));
+  assert.equal(result.user.privacyNoticeAccepted, true);
+});
+
 test("rechaza un correo inexistente como credenciales inválidas", async () => {
   await assert.rejects(
     loginWithDependencies("missing@example.invalid", "fake-password", makeDependencies(null)),
     InvalidCredentialsError,
   );
+  assert.equal(loginFailureHttpStatus(new InvalidCredentialsError()), 401);
 });
 
 test("rechaza una contraseña incorrecta y no crea un JWT", async () => {
@@ -86,6 +109,7 @@ test("rechaza una contraseña incorrecta y no crea un JWT", async () => {
     InvalidCredentialsError,
   );
   assert.equal(tokenWasCreated, false);
+  assert.equal(loginFailureHttpStatus(new InvalidCredentialsError()), 401);
 });
 
 test("rechaza usuarios inactivos sin comparar contraseñas", async () => {
@@ -116,8 +140,8 @@ test("trata password_hash NULL como credenciales inválidas", async () => {
   assert.equal(compared, false);
 });
 
-test("clasifica los errores de base de datos y conserva la etapa", async () => {
-  const databaseError = Object.assign(new Error("Database unavailable"), { code: "ECONNREFUSED" });
+test("clasifica ER_ACCESS_DENIED_ERROR en la etapa de consulta", async () => {
+  const databaseError = Object.assign(new Error("Access denied (password redacted)"), { code: "ER_ACCESS_DENIED_ERROR" });
   await assert.rejects(
     loginWithDependencies("login-test@example.invalid", "fake-password", makeDependencies(null, {
       findUserByEmail: async () => { throw databaseError; },
@@ -126,6 +150,16 @@ test("clasifica los errores de base de datos y conserva la etapa", async () => {
       && error.stage === "database_query"
       && error.originalError === databaseError,
   );
+  assert.equal(loginFailureHttpStatus(new LoginFlowError("database_query", databaseError)), 500);
+});
+
+test("elimina contraseñas y cadenas de conexión del texto de log", () => {
+  const sanitized = sanitizeAuthErrorText(
+    "mysql://dbuser:never-log-this@db.example.invalid Access denied (using password: YES)",
+  );
+  assert.equal(sanitized.includes("never-log-this"), false);
+  assert.equal(sanitized.includes("mysql://"), false);
+  assert.equal(sanitized.includes("[REDACTED]"), true);
 });
 
 test("clasifica errores al generar el JWT como fallo interno", async () => {
