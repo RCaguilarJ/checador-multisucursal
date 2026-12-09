@@ -7,7 +7,7 @@
   "scripts": {
     "test": "tsx --test test/auth.service.test.ts test/environment.test.ts test/database.test.ts",
     "dev": "tsx watch src/server.ts",
-    "build": "node node_modules/typescript/bin/tsc -p tsconfig.json",
+    "build": "npm ci --include=dev && node node_modules/typescript/bin/tsc -p tsconfig.json",
     "start": "node dist/server.js",
     "seed": "tsx src/seed.ts",
     "bootstrap-admin": "tsx src/bootstrap-admin.ts"
