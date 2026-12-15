@@ -1,7 +1,43 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { readFile } from "node:fs/promises";
+import { dirname, resolve } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import app from "../src/app.js";
+
+const frontendIndexPath = resolve(
+  dirname(fileURLToPath(import.meta.url)),
+  "../../frontend/dist/index.html",
+);
+
+test("root and frontend routes serve the built React index", async (t) => {
+  if (!existsSync(frontendIndexPath)) {
+    t.skip("Build the frontend before running this integration test.");
+    return;
+  }
+
+  const builtIndex = (await readFile(frontendIndexPath, "utf8")).replace(/^\uFEFF/, "");
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+
+  assert.ok(address && typeof address !== "string");
+
+  try {
+    for (const route of ["/", "/login"]) {
+      const response = await fetch(`http://127.0.0.1:${address.port}${route}`);
+      const html = await response.text();
+      assert.equal(response.status, 200);
+      assert.equal(html, builtIndex);
+      assert.doesNotMatch(html, /Ruta de API no encontrada|Cannot GET/);
+    }
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
 
 test("known API health route remains available", async () => {
   const server = app.listen(0, "127.0.0.1");

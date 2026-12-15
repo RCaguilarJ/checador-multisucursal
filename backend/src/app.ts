@@ -46,6 +46,8 @@ app.get("/health", (_req: Request, res: Response) => {
   res.status(200).json({ status: "ok" });
 });
 
+app.use(express.json({ limit: "1mb" }));
+
 const apiLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
   max: 200,
@@ -55,7 +57,6 @@ const apiLimiter = rateLimit({
 });
 
 app.use("/api", apiLimiter);
-app.use(express.json({ limit: "1mb" }));
 app.use("/api/v1/auth", authRouter);
 app.use("/api/v1/attendance", attendanceRouter);
 
@@ -64,10 +65,6 @@ app.get("/api/health", (_req: Request, res: Response) => {
     status: "ok",
     timestampServer: new Date().toISOString(),
   });
-});
-
-app.use("/api", (_req: Request, res: Response) => {
-  res.status(404).json({ message: "Ruta de API no encontrada." });
 });
 
 app.use(express.static(frontendDistPath, { index: false }));
@@ -85,6 +82,14 @@ app.get("/{*path}", (req: Request, res: Response, next: NextFunction) => {
     return;
   }
   sendFrontend(req, res, next);
+});
+
+app.use((req: Request, res: Response, next: NextFunction) => {
+  if (req.path === "/api" || req.path.startsWith("/api/")) {
+    res.status(404).json({ message: "Ruta de API no encontrada." });
+    return;
+  }
+  next();
 });
 
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
