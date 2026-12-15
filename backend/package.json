@@ -5,7 +5,7 @@
   "description": "",
   "main": "index.js",
   "scripts": {
-    "test": "tsx --test test/auth.service.test.ts test/environment.test.ts test/database.test.ts",
+    "test": "tsx --test test/app.test.ts test/auth.service.test.ts test/environment.test.ts test/database.test.ts",
     "dev": "tsx watch src/server.ts",
     "build": "npm ci --include=dev && node node_modules/typescript/bin/tsc -p tsconfig.json",
     "start": "node dist/server.js",

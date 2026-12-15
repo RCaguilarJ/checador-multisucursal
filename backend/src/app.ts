@@ -63,6 +63,10 @@ app.get("/api/health", (_req: Request, res: Response) => {
   });
 });
 
+app.use("/api", (_req: Request, res: Response) => {
+  res.status(404).json({ message: "Ruta de API no encontrada." });
+});
+
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
   console.error("[ERROR] Error interno del servidor.");
   res.status(500).json({ message: "Error interno del servidor" });
