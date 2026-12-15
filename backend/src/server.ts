@@ -14,8 +14,6 @@ try {
 
 console.info("[DB] Configuración de conexión", getSafeDatabaseDiagnostics());
 
-const { default: app } = await import("./app.js");
-
 const configuredPort = process.env.PORT?.trim();
 const PORT = configuredPort ? Number(configuredPort) : 3000;
 if (!Number.isInteger(PORT) || PORT <= 0 || PORT > 65535) {
@@ -23,6 +21,14 @@ if (!Number.isInteger(PORT) || PORT <= 0 || PORT > 65535) {
   process.exit(1);
 }
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Servidor escuchando en 0.0.0.0:${PORT}`);
+async function startServer(): Promise<void> {
+  const { default: app } = await import("./app.js");
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Servidor escuchando en 0.0.0.0:${PORT}`);
+  });
+}
+
+void startServer().catch((error: unknown) => {
+  console.error("[STARTUP] No se pudo iniciar el servidor.", error);
+  process.exitCode = 1;
 });
