@@ -16,29 +16,24 @@ Las contraseñas se guardan con hash bcrypt. El campo de contraseña al editar u
 
 ## Despliegue en producción (Hostinger)
 
-El proyecto contiene dos aplicaciones. La carpeta `frontend` se publica como sitio estático desde `frontend/dist`. El backend es una aplicación Node.js independiente en `backend`; debe desplegarse como una aplicación Node.js de Hostinger y no está disponible en `localhost` para los visitantes del sitio.
+El proyecto se despliega como una sola aplicación Node.js. Express sirve el frontend React compilado desde `frontend/dist` y mantiene las rutas `/api/...`.
 
-### Backend
+### Hostinger
 
-- Carpeta de aplicación: `backend`
-- Instalar dependencias: `npm ci`
-- Build: `npm run build`
-- Inicio: `npm start` (ejecuta `node dist/server.js`)
+- Root directory: raíz del repositorio.
+- Runtime: Node.js 22.
+- Build: `npm run build`.
+- Inicio: `npm run start:backend` (ejecuta `node backend/dist/server.js`).
+- El build genera `frontend/dist` y `backend/dist`.
 - El servidor escucha en `0.0.0.0` y usa el `PORT` que Hostinger asigne.
-- Variables obligatorias: `NODE_ENV=production`, `PORT` (valor asignado por Hostinger), `FRONTEND_URL=https://decisive-mediumpurple-lyrebird-95.hostingersite.com`, `JWT_SECRET`, `INTEGRITY_HMAC_SECRET`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`.
+- `VITE_API_URL` y `FRONTEND_URL` deben ser el origen público del mismo sitio.
+- Variables de backend: `NODE_ENV=production`, `PORT` (valor asignado por Hostinger), `FRONTEND_URL`, `JWT_SECRET`, `INTEGRITY_HMAC_SECRET`, `DB_HOST`, `DB_PORT`, `DB_USER`, `DB_PASSWORD`, `DB_NAME`.
 - `JWT_SECRET` e `INTEGRITY_HMAC_SECRET` deben ser secretos aleatorios distintos de al menos 32 caracteres. No los guardes en Git.
-- `CORS_ORIGINS` es opcional y acepta orígenes separados por comas. `http://localhost:3000` solo se autoriza fuera de `production`.
-
-Usa `backend/.env.example` como referencia; no subas ni reemplaces el `backend/.env` local. En Hostinger introduce los valores reales en la configuración de variables de entorno. La base de datos debe aceptar conexiones desde el backend; `127.0.0.1` solo funcionará si MySQL está en el mismo servidor/entorno.
 
 ### Frontend
 
-- Carpeta: `frontend`; salida: `frontend/dist`.
-- Build: `npm run build` desde la raíz, o `npm run build` en `frontend`.
-- Define `VITE_API_URL` en el entorno de build del frontend como la URL HTTPS pública que Hostinger asigne a la aplicación backend, por ejemplo `https://api.tudominio.com` (sin barra final). El dominio de ejemplo no es una URL asignada; usa la URL real del backend una vez desplegado.
-- El valor queda incorporado en los archivos estáticos durante el build. Si se cambia, vuelve a compilar y desplegar el frontend.
-- Usa `frontend/.env.example` como referencia. En producción no existe fallback a localhost: si falta `VITE_API_URL`, la aplicación muestra un error explícito.
+- Vite compila la interfaz a `frontend/dist`; Express la sirve en `/` y aplica fallback SPA a rutas no API.
+- Define `VITE_API_URL` antes del build, sin `/api` ni barra final. Su valor queda incorporado al bundle.
+- Las rutas `/api/...` se mantienen en Express y las rutas API inexistentes devuelven 404 JSON, no el `index.html`.
 
-No se puede determinar desde el repositorio el subdominio público que Hostinger asigne al backend, configurar DNS/SSL, ni crear variables o permisos de MySQL en el panel de Hostinger. Esos pasos deben completarse en el panel; después, actualiza `VITE_API_URL` con esa URL y reconstruye el frontend.
-
-Consulta [HOSTINGER_DEPLOYMENT.md](HOSTINGER_DEPLOYMENT.md) para los pasos específicos de publicación de frontend y backend en Hostinger.
+Configura los valores reales de base de datos y secretos en hPanel. Consulta [HOSTINGER_DEPLOYMENT.md](HOSTINGER_DEPLOYMENT.md) para la configuración detallada.

@@ -3,10 +3,13 @@ import cors from "cors";
 import helmet from "helmet";
 import { rateLimit } from "express-rate-limit";
 import type { Request, Response, NextFunction } from "express";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { attendanceRouter } from "./modules/attendance/attendance.routes.js";
 import { authRouter } from "./modules/auth/auth.controller.js";
 
-
+const frontendDistPath = resolve(dirname(fileURLToPath(import.meta.url)), "../../frontend/dist");
+const frontendIndexPath = resolve(frontendDistPath, "index.html");
 
 const app = express();
 app.set("trust proxy", 1);
@@ -65,6 +68,23 @@ app.get("/api/health", (_req: Request, res: Response) => {
 
 app.use("/api", (_req: Request, res: Response) => {
   res.status(404).json({ message: "Ruta de API no encontrada." });
+});
+
+app.use(express.static(frontendDistPath, { index: false }));
+
+function sendFrontend(_req: Request, res: Response, next: NextFunction): void {
+  res.sendFile(frontendIndexPath, (error) => {
+    if (error) next(error);
+  });
+}
+
+app.get("/", sendFrontend);
+app.get("/{*path}", (req: Request, res: Response, next: NextFunction) => {
+  if (req.path === "/api" || req.path.startsWith("/api/")) {
+    next();
+    return;
+  }
+  sendFrontend(req, res, next);
 });
 
 app.use((err: Error, _req: Request, res: Response, _next: NextFunction) => {
