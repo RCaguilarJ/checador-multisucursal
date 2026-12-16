@@ -4,6 +4,9 @@ import multer from "multer";
 import {
   AttendanceValidationError,
   listAttendanceRecords,
+  listEmployeeAttendanceHistory,
+  listWeeklyScheduledShifts,
+  listWeeklyAttendanceRecords,
   processCheckIn,
   processCheckOut,
   resolveAttendancePhotoPath,
@@ -46,6 +49,64 @@ attendanceRouter.get("/records", ...adminOnly, async (req: Request, res: Respons
   } catch {
     console.error("[ATTENDANCE] No se pudieron cargar los registros de asistencia.");
     res.status(500).json({ message: "No se pudieron cargar los registros de asistencia." });
+  }
+});
+
+attendanceRouter.get("/consultations/weekly", ...adminOnly, async (req: Request, res: Response) => {
+  const weekStart = typeof req.query.weekStart === "string" ? req.query.weekStart : "";
+  const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(weekStart)
+    ? new Date(`${weekStart}T00:00:00.000Z`)
+    : null;
+  if (
+    !parsedDate
+    || Number.isNaN(parsedDate.getTime())
+    || parsedDate.toISOString().slice(0, 10) !== weekStart
+    || parsedDate.getUTCDay() !== 1
+  ) {
+    res.status(400).json({ message: "La fecha inicial debe ser un lunes válido." });
+    return;
+  }
+
+  const employeeIdValue = req.query.employeeId;
+  let employeeId: number | null = null;
+  if (typeof employeeIdValue === "string" && employeeIdValue !== "all") {
+    employeeId = Number(employeeIdValue);
+    if (!Number.isInteger(employeeId) || employeeId <= 0) {
+      res.status(400).json({ message: "El empleado consultado no es válido." });
+      return;
+    }
+  } else if (employeeIdValue !== undefined) {
+    res.status(400).json({ message: "El empleado consultado no es válido." });
+    return;
+  }
+
+  try {
+    const records = await listWeeklyAttendanceRecords(weekStart, employeeId);
+    const scheduledShifts = await listWeeklyScheduledShifts(weekStart, employeeId, records);
+    res.json({ records, scheduledShifts });
+  } catch {
+    console.error("[ATTENDANCE] No se pudo cargar la consulta semanal.");
+    res.status(500).json({ message: "No se pudo cargar la consulta semanal." });
+  }
+});
+
+attendanceRouter.get("/consultations/history", ...adminOnly, async (req: Request, res: Response) => {
+  const employeeId = typeof req.query.employeeId === "string" ? Number(req.query.employeeId) : 0;
+  const page = typeof req.query.page === "string" ? Number(req.query.page) : 1;
+  if (!Number.isInteger(employeeId) || employeeId <= 0) {
+    res.status(400).json({ message: "Selecciona un empleado válido para consultar su historial." });
+    return;
+  }
+  if (!Number.isInteger(page) || page <= 0 || page > 100_000) {
+    res.status(400).json({ message: "El número de página no es válido." });
+    return;
+  }
+
+  try {
+    res.json(await listEmployeeAttendanceHistory(employeeId, page, 100));
+  } catch {
+    console.error("[ATTENDANCE] No se pudo cargar el historial del empleado.");
+    res.status(500).json({ message: "No se pudo cargar el historial del empleado." });
   }
 });
 

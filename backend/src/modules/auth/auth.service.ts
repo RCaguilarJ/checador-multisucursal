@@ -1,8 +1,9 @@
 ﻿import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import type { RowDataPacket } from "mysql2";
+import type { PoolConnection } from "mysql2/promise";
 import { getDbPool } from "../../config/database.js";
-import { isValidTimeZone } from "../../utils/timezone.js";
+import { formatDateInTimeZone, isValidTimeZone } from "../../utils/timezone.js";
 
 export type UserRole = "ADMIN" | "MANAGER" | "EMPLOYEE" | "KIOSK";
 
@@ -174,7 +175,12 @@ export function verifyToken(token: string): { userId: number; role: UserRole } {
 
 
 
-export type ManagedUser = AuthUser & { isActive: boolean };
+export type ManagedUser = AuthUser & {
+  isActive: boolean;
+  workDays: number[];
+  scheduledStartTime: string | null;
+  scheduledEndTime: string | null;
+};
 
 export type ManagedUserInput = {
   employeeCode: string;
@@ -183,12 +189,16 @@ export type ManagedUserInput = {
   password?: string;
   role: "ADMIN" | "MANAGER" | "EMPLOYEE";
   branchId: number | null;
+  workDays: number[];
+  scheduledStartTime: string;
+  scheduledEndTime: string;
 };
 
 type ManagedUserRow = UserRow & { is_active: number | boolean };
 
 export async function listManagedUsers(): Promise<ManagedUser[]> {
-  const [rows] = await getDbPool().query<ManagedUserRow[]>(
+  const db = getDbPool();
+  const [rows] = await db.query<ManagedUserRow[]>(
     `SELECT u.id, u.employee_code, u.full_name, u.email, u.password_hash,
             u.role, u.branch_id, b.name AS branch_name, u.is_active,
             u.privacy_notice_accepted_at, u.privacy_notice_version
@@ -197,7 +207,35 @@ export async function listManagedUsers(): Promise<ManagedUser[]> {
      WHERE u.role IN ('ADMIN', 'MANAGER', 'EMPLOYEE')
      ORDER BY u.role, u.full_name`
   );
-  return rows.map((row) => ({ ...toAuthUser(row), isActive: Boolean(row.is_active) }));
+  const [scheduleRows] = await db.query<RowDataPacket[]>(
+    `SELECT user_id, day_of_week,
+            DATE_FORMAT(scheduled_start, '%H:%i') AS scheduled_start,
+            DATE_FORMAT(scheduled_end, '%H:%i') AS scheduled_end
+     FROM employee_weekly_schedules
+     WHERE valid_to IS NULL
+     ORDER BY user_id, day_of_week`
+  );
+  const schedulesByUser = new Map<number, { workDays: number[]; startTime: string; endTime: string }>();
+  for (const schedule of scheduleRows) {
+    const userId = Number(schedule.user_id);
+    const current = schedulesByUser.get(userId) ?? {
+      workDays: [],
+      startTime: String(schedule.scheduled_start),
+      endTime: String(schedule.scheduled_end),
+    };
+    current.workDays.push(Number(schedule.day_of_week));
+    schedulesByUser.set(userId, current);
+  }
+  return rows.map((row) => {
+    const schedule = schedulesByUser.get(Number(row.id));
+    return {
+      ...toAuthUser(row),
+      isActive: Boolean(row.is_active),
+      workDays: schedule?.workDays ?? [],
+      scheduledStartTime: schedule?.startTime ?? null,
+      scheduledEndTime: schedule?.endTime ?? null,
+    };
+  });
 }
 
 export type BranchRecord = { id: number; name: string; address: string; latitude: number; longitude: number; geofenceRadiusMeters: number; timezone: string; isActive: boolean };
@@ -274,6 +312,17 @@ function validateManagedUser(input: ManagedUserInput): void {
   if (input.password !== undefined && input.password.length < 8) {
     throw new Error("La contraseña debe tener al menos ocho caracteres.");
   }
+  if (input.role === "EMPLOYEE") {
+    const hasValidDays = input.workDays.length > 0
+      && input.workDays.every((day) => Number.isInteger(day) && day >= 1 && day <= 7)
+      && new Set(input.workDays).size === input.workDays.length;
+    const hasValidTimes = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.scheduledStartTime)
+      && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(input.scheduledEndTime)
+      && input.scheduledStartTime !== input.scheduledEndTime;
+    if (!hasValidDays || !hasValidTimes) {
+      throw new Error("Configura al menos un día laborable y horas de entrada y salida válidas.");
+    }
+  }
 }
 
 async function ensureBranchExists(branchId: number | null): Promise<void> {
@@ -285,19 +334,97 @@ async function ensureBranchExists(branchId: number | null): Promise<void> {
   if (rows.length === 0) throw new Error("El centro de trabajo seleccionado no existe o está inactivo.");
 }
 
+async function getScheduleEffectiveDate(
+  connection: PoolConnection,
+  userId: number,
+  branchId: number | null,
+  daysFromToday: number
+): Promise<string> {
+  let timeZone: string | null = null;
+  if (branchId !== null) {
+    const [branchRows] = await connection.query<RowDataPacket[]>(
+      "SELECT timezone FROM branches WHERE id = ? LIMIT 1",
+      [branchId]
+    );
+    if (branchRows[0]) timeZone = String(branchRows[0].timezone);
+  } else {
+    const [scheduleRows] = await connection.query<RowDataPacket[]>(
+      `SELECT b.timezone
+       FROM employee_weekly_schedules ews
+       INNER JOIN branches b ON b.id = ews.branch_id
+       WHERE ews.user_id = ?
+       ORDER BY ews.valid_from DESC
+       LIMIT 1`,
+      [userId]
+    );
+    if (scheduleRows[0]) timeZone = String(scheduleRows[0].timezone);
+  }
+
+  const date = formatDateInTimeZone(new Date(), timeZone ?? "America/Mexico_City");
+  if (daysFromToday === 0) return date;
+  const nextDate = new Date(`${date}T00:00:00Z`);
+  nextDate.setUTCDate(nextDate.getUTCDate() + daysFromToday);
+  return nextDate.toISOString().slice(0, 10);
+}
+
+async function replaceWeeklySchedule(
+  connection: PoolConnection,
+  userId: number,
+  branchId: number | null,
+  schedule: Pick<ManagedUserInput, "workDays" | "scheduledStartTime" | "scheduledEndTime"> | null,
+  effectiveDate: string
+): Promise<void> {
+  await connection.execute(
+    `UPDATE employee_weekly_schedules
+     SET valid_to = DATE_SUB(?, INTERVAL 1 DAY)
+     WHERE user_id = ? AND valid_to IS NULL AND valid_from < ?`,
+    [effectiveDate, userId, effectiveDate]
+  );
+  await connection.execute(
+    "DELETE FROM employee_weekly_schedules WHERE user_id = ? AND valid_from >= ?",
+    [userId, effectiveDate]
+  );
+  if (!schedule || branchId === null) return;
+
+  for (const dayOfWeek of schedule.workDays) {
+    await connection.execute(
+      `INSERT INTO employee_weekly_schedules
+        (user_id, branch_id, day_of_week, scheduled_start, scheduled_end, valid_from)
+       VALUES (?, ?, ?, ?, ?, ?)`,
+      [userId, branchId, dayOfWeek, schedule.scheduledStartTime, schedule.scheduledEndTime, effectiveDate]
+    );
+  }
+}
+
 export async function createManagedUser(input: ManagedUserInput): Promise<ManagedUser> {
   validateManagedUser(input);
   if (!input.password) throw new Error("La contraseña inicial es obligatoria.");
   await ensureBranchExists(input.role === "ADMIN" ? null : input.branchId);
   const passwordHash = await bcrypt.hash(input.password, 12);
-  const [result] = await getDbPool().execute<import("mysql2").ResultSetHeader>(
-    `INSERT INTO users
-      (branch_id, employee_code, full_name, email, password_hash, role,
-       privacy_notice_accepted_at, privacy_notice_version, is_active)
-     VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? = 'ADMIN' THEN NOW() ELSE NULL END, 'v1.0-2027', TRUE)`,
-    [input.role === "ADMIN" ? null : input.branchId, input.employeeCode.trim(), input.fullName.trim(), input.email.trim(), passwordHash, input.role, input.role]
-  );
-  const user = await getManagedUserById(result.insertId);
+  const connection = await getDbPool().getConnection();
+  let userId: number;
+  try {
+    await connection.beginTransaction();
+    const [result] = await connection.execute<import("mysql2").ResultSetHeader>(
+      `INSERT INTO users
+        (branch_id, employee_code, full_name, email, password_hash, role,
+         privacy_notice_accepted_at, privacy_notice_version, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, CASE WHEN ? = 'ADMIN' THEN NOW() ELSE NULL END, 'v1.0-2027', TRUE)`,
+      [input.role === "ADMIN" ? null : input.branchId, input.employeeCode.trim(), input.fullName.trim(), input.email.trim(), passwordHash, input.role, input.role]
+    );
+    userId = result.insertId;
+    if (input.role === "EMPLOYEE") {
+      const effectiveDate = await getScheduleEffectiveDate(connection, userId, input.branchId, 0);
+      await replaceWeeklySchedule(connection, userId, input.branchId, input, effectiveDate);
+    }
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+  const user = await getManagedUserById(userId);
   if (!user) throw new Error("No se ha podido recuperar la cuenta creada.");
   return user;
 }
@@ -305,29 +432,51 @@ export async function createManagedUser(input: ManagedUserInput): Promise<Manage
 export async function updateManagedUser(userId: number, input: ManagedUserInput): Promise<ManagedUser> {
   validateManagedUser(input);
   await ensureBranchExists(input.role === "ADMIN" ? null : input.branchId);
-  const db = getDbPool();
-  const [existingRows] = await db.query<RowDataPacket[]>(
-    "SELECT id, role, is_active FROM users WHERE id = ? LIMIT 1",
-    [userId]
-  );
-  const existing = existingRows[0];
-  if (!existing || !["ADMIN", "MANAGER", "EMPLOYEE"].includes(String(existing.role))) {
-    throw new Error("La cuenta no existe o no se puede modificar.");
-  }
-  if (String(existing.role) === "ADMIN" && Boolean(existing.is_active) && input.role !== "ADMIN") {
-    const [admins] = await db.query<RowDataPacket[]>(
-      "SELECT COUNT(*) AS total FROM users WHERE role = 'ADMIN' AND is_active = TRUE"
-    );
-    if (Number(admins[0]?.total ?? 0) <= 1) throw new Error("No puedes cambiar el rol del único administrador activo.");
-  }
-
   const passwordHash = input.password ? await bcrypt.hash(input.password, 12) : null;
-  await db.execute(
-    `UPDATE users SET branch_id = ?, employee_code = ?, full_name = ?, email = ?, role = ?,
-      password_hash = COALESCE(?, password_hash)
-     WHERE id = ?`,
-    [input.role === "ADMIN" ? null : input.branchId, input.employeeCode.trim(), input.fullName.trim(), input.email.trim(), input.role, passwordHash, userId]
-  );
+  const connection = await getDbPool().getConnection();
+  try {
+    await connection.beginTransaction();
+    const [existingRows] = await connection.query<RowDataPacket[]>(
+      "SELECT id, role, is_active FROM users WHERE id = ? LIMIT 1",
+      [userId]
+    );
+    const existing = existingRows[0];
+    if (!existing || !["ADMIN", "MANAGER", "EMPLOYEE"].includes(String(existing.role))) {
+      throw new Error("La cuenta no existe o no se puede modificar.");
+    }
+    if (String(existing.role) === "ADMIN" && Boolean(existing.is_active) && input.role !== "ADMIN") {
+      const [admins] = await connection.query<RowDataPacket[]>(
+        "SELECT COUNT(*) AS total FROM users WHERE role = 'ADMIN' AND is_active = TRUE"
+      );
+      if (Number(admins[0]?.total ?? 0) <= 1) throw new Error("No puedes cambiar el rol del único administrador activo.");
+    }
+
+    await connection.execute(
+      `UPDATE users SET branch_id = ?, employee_code = ?, full_name = ?, email = ?, role = ?,
+        password_hash = COALESCE(?, password_hash)
+       WHERE id = ?`,
+      [input.role === "ADMIN" ? null : input.branchId, input.employeeCode.trim(), input.fullName.trim(), input.email.trim(), input.role, passwordHash, userId]
+    );
+    const effectiveDate = await getScheduleEffectiveDate(
+      connection,
+      userId,
+      input.role === "ADMIN" ? null : input.branchId,
+      1
+    );
+    await replaceWeeklySchedule(
+      connection,
+      userId,
+      input.role === "EMPLOYEE" ? input.branchId : null,
+      input.role === "EMPLOYEE" ? input : null,
+      effectiveDate
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
   const user = await getManagedUserById(userId);
   if (!user) throw new Error("No se ha podido recuperar la cuenta modificada.");
   return user;
@@ -342,7 +491,23 @@ async function getManagedUserById(userId: number): Promise<ManagedUser | null> {
     [userId]
   );
   const row = rows[0];
-  return row ? { ...toAuthUser(row), isActive: Boolean(row.is_active) } : null;
+  if (!row) return null;
+  const [scheduleRows] = await getDbPool().query<RowDataPacket[]>(
+    `SELECT day_of_week,
+            DATE_FORMAT(scheduled_start, '%H:%i') AS scheduled_start,
+            DATE_FORMAT(scheduled_end, '%H:%i') AS scheduled_end
+     FROM employee_weekly_schedules
+     WHERE user_id = ? AND valid_to IS NULL
+     ORDER BY day_of_week`,
+    [userId]
+  );
+  return {
+    ...toAuthUser(row),
+    isActive: Boolean(row.is_active),
+    workDays: scheduleRows.map((schedule) => Number(schedule.day_of_week)),
+    scheduledStartTime: scheduleRows[0] ? String(scheduleRows[0].scheduled_start) : null,
+    scheduledEndTime: scheduleRows[0] ? String(scheduleRows[0].scheduled_end) : null,
+  };
 }
 
 export async function deleteManagedUser(userId: number, currentAdminId: number): Promise<void> {
@@ -362,9 +527,16 @@ export async function deleteManagedUser(userId: number, currentAdminId: number):
     );
     if (Number(admins[0]?.total ?? 0) <= 1) throw new Error("No puedes eliminar el único administrador activo.");
   }
+  const connection = await db.getConnection();
   try {
-    await db.execute("DELETE FROM users WHERE id = ?", [userId]);
+    await connection.beginTransaction();
+    await connection.execute("DELETE FROM users WHERE id = ?", [userId]);
+    await connection.execute("DELETE FROM employee_weekly_schedules WHERE user_id = ?", [userId]);
+    await connection.commit();
   } catch {
+    await connection.rollback();
     await db.execute("UPDATE users SET is_active = FALSE WHERE id = ?", [userId]);
+  } finally {
+    connection.release();
   }
 }

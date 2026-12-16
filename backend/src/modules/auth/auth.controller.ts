@@ -180,12 +180,15 @@ function parseManagedUser(body: Record<string, unknown>): ManagedUserInput {
     ...(typeof body.password === "string" && body.password ? { password: body.password } : {}),
     role,
     branchId,
+    workDays: Array.isArray(body.workDays) ? body.workDays.map(Number) : [],
+    scheduledStartTime: typeof body.scheduledStartTime === "string" ? body.scheduledStartTime : "",
+    scheduledEndTime: typeof body.scheduledEndTime === "string" ? body.scheduledEndTime : "",
   };
 }
 
 function sendUserError(res: Response, error: unknown): void {
   const message = error instanceof Error ? error.message : "No se ha podido guardar la cuenta.";
-  if (/no puedes|no existe|no se puede|obligatorios|válido|contraseña|selecciona|centro de trabajo/i.test(message)) {
+  if (/no puedes|no existe|no se puede|obligatorios|válid|contraseña|selecciona|centro de trabajo|día laborable|horas de entrada/i.test(message)) {
     res.status(400).json({ message });
     return;
   }

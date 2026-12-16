@@ -17,6 +17,8 @@ El build de la raíz compila el backend y el frontend. Express sirve `frontend/d
 
 Asigna `https://good-skyblue-crab-94.hostingersite.com/` a esta aplicación Node.js. El frontend y la API quedan en el mismo origen.
 
+Antes de desplegar esta versión, ejecuta una vez `database/migrations/20261216_employee_weekly_schedules.sql` desde phpMyAdmin con `checador_multisucursal` seleccionada. La migración agrega el horario semanal de empleados y conserva el horario previsto en los nuevos fichajes.
+
 ## Variables de entorno
 
 Configura estas variables en hPanel para la aplicación. Define `VITE_API_URL` en el entorno de build con el origen público de esta misma aplicación; no incluyas `/api` ni una barra final.

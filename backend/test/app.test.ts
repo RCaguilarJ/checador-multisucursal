@@ -102,7 +102,7 @@ test("attendance check-out route is registered and requires authentication", asy
   }
 });
 
-test("attendance records route requires authentication", async () => {
+test("attendance consultation and evidence routes require authentication", async () => {
   const server = app.listen(0, "127.0.0.1");
   await once(server, "listening");
   const address = server.address();
@@ -110,11 +110,17 @@ test("attendance records route requires authentication", async () => {
   assert.ok(address && typeof address !== "string");
 
   try {
-    const response = await fetch(
-      `http://127.0.0.1:${address.port}/api/v1/attendance/records`,
-    );
-    assert.equal(response.status, 401);
-    assert.deepEqual(await response.json(), { message: "Inicia sesión para continuar." });
+    const routes = [
+      "/api/v1/attendance/records",
+      "/api/v1/attendance/consultations/weekly?weekStart=2026-12-14",
+      "/api/v1/attendance/consultations/history?employeeId=1",
+      "/api/v1/attendance/records/1/photo",
+    ];
+    for (const route of routes) {
+      const response = await fetch(`http://127.0.0.1:${address.port}${route}`);
+      assert.equal(response.status, 401);
+      assert.deepEqual(await response.json(), { message: "Inicia sesión para continuar." });
+    }
   } finally {
     server.close();
     await once(server, "close");

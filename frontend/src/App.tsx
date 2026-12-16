@@ -1,6 +1,7 @@
 ﻿import { useEffect, useState } from "react";
 import { EmployeeCheckView } from "./features/employee/EmployeeCheckView";
 import { LoginView } from "./features/auth/LoginView";
+import { AttendanceConsultations } from "./features/admin/AttendanceConsultations";
 import { UserManagement } from "./features/admin/UserManagement";
 import { BranchManagement } from "./features/admin/BranchManagement";
 import { API_CONFIGURATION_ERROR, API_URL, apiEndpoint } from "./config/api";
@@ -172,7 +173,7 @@ export default function App() {
 }
 
 function AdminPanel() {
-  const [section, setSection] = useState<"overview" | "accounts" | "branches">("overview");
+  const [section, setSection] = useState<"overview" | "accounts" | "branches" | "consultations">("overview");
   const [workDate, setWorkDate] = useState(currentMexicoDate);
   const [records, setRecords] = useState<AttendanceRecord[]>([]);
   const [recordsLoading, setRecordsLoading] = useState(true);
@@ -248,10 +249,11 @@ function AdminPanel() {
     <section className="space-y-5">
       <nav className="flex flex-wrap gap-2" aria-label="Secciones de administración">
         <button type="button" onClick={() => setSection("overview")} className={`rounded-lg px-4 py-2 text-sm font-semibold ${section === "overview" ? "bg-emerald-500 text-slate-950" : "border border-slate-700 text-slate-300"}`}>Resumen</button>
+        <button type="button" onClick={() => setSection("consultations")} className={`rounded-lg px-4 py-2 text-sm font-semibold ${section === "consultations" ? "bg-emerald-500 text-slate-950" : "border border-slate-700 text-slate-300"}`}>Consultas</button>
         <button type="button" onClick={() => setSection("accounts")} className={`rounded-lg px-4 py-2 text-sm font-semibold ${section === "accounts" ? "bg-emerald-500 text-slate-950" : "border border-slate-700 text-slate-300"}`}>Cuentas de acceso</button>
         <button type="button" onClick={() => setSection("branches")} className={`rounded-lg px-4 py-2 text-sm font-semibold ${section === "branches" ? "bg-emerald-500 text-slate-950" : "border border-slate-700 text-slate-300"}`}>Sucursales</button>
       </nav>
-      {section === "accounts" ? <UserManagement apiUrl={API_URL} /> : section === "branches" ? <BranchManagement apiUrl={API_URL} /> : (
+      {section === "accounts" ? <UserManagement apiUrl={API_URL} /> : section === "branches" ? <BranchManagement apiUrl={API_URL} /> : section === "consultations" ? <AttendanceConsultations apiUrl={API_URL} /> : (
         <>
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
             <article className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
