@@ -26,7 +26,7 @@ function estimateDistanceMeters(
   const a =
     Math.sin(dLat / 2) ** 2 +
     Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return Math.round(R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 export function EmployeeCheckView({
@@ -134,7 +134,7 @@ export function EmployeeCheckView({
       if (currentDistance > selectedBranch.geofenceRadiusMeters) {
         setFeedback({
           type: "error",
-          message: `Estás a ${currentDistance} m de «${selectedBranch.name}» y el radio permitido es de ${selectedBranch.geofenceRadiusMeters} m. Actualiza tu ubicación cuando estés en la sucursal.`,
+          message: `El GPS te ubica a ${currentDistance.toFixed(1)} m de «${selectedBranch.name}» (radio: ${selectedBranch.geofenceRadiusMeters} m; precisión estimada: ±${currentGeo.accuracyMeters} m). Activa la ubicación precisa y vuelve a intentar dentro de la sucursal.`,
         });
         return;
       }
@@ -168,9 +168,13 @@ export function EmployeeCheckView({
         body: formData,
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
-        throw new Error(data.message || "Error al registrar asistencia.");
+        throw new Error(
+          typeof data.message === "string"
+            ? data.message
+            : `El servidor rechazó el registro (HTTP ${response.status}).`
+        );
       }
 
       const integritySuffix = action === "check-in"
@@ -235,7 +239,7 @@ export function EmployeeCheckView({
               }`}
             >
               {insideGeofencePreview ? "Dentro de la zona" : "Fuera de la zona"} ·{" "}
-              {distanceMeters} m (margen de error: ±{geo.position.accuracyMeters} m)
+              {distanceMeters.toFixed(1)} m (margen de error: ±{geo.position.accuracyMeters} m)
             </p>
           )}
           {geo.status === "ready" && distanceMeters !== null && selectedBranch && !insideGeofencePreview && (

@@ -163,7 +163,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
 
   if (!withinGeofence) {
     throw new AttendanceValidationError(
-      `Estás a ${Math.round(distanceMeters)} m de «${branch.name}» y el radio permitido es de ${branch.geofenceRadiusMeters} m. Actualiza tu ubicación cuando estés en la sucursal.`
+      `El GPS te ubica a ${distanceMeters.toFixed(1)} m de «${branch.name}» y el radio permitido es de ${branch.geofenceRadiusMeters} m. Activa la ubicación precisa y vuelve a intentar dentro de la sucursal.`
     );
   }
 
@@ -345,7 +345,7 @@ export async function processCheckOut(
   );
   if (!withinGeofence) {
     throw new AttendanceValidationError(
-      `Estás a ${Math.round(distanceMeters)} m de «${branch.name}» y el radio permitido es de ${branch.geofenceRadiusMeters} m. Actualiza tu ubicación cuando estés en la sucursal.`
+      `El GPS te ubica a ${distanceMeters.toFixed(1)} m de «${branch.name}» y el radio permitido es de ${branch.geofenceRadiusMeters} m. Activa la ubicación precisa y vuelve a intentar dentro de la sucursal.`
     );
   }
 
