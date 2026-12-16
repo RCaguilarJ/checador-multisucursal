@@ -5,6 +5,11 @@ import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getDbPool } from "../../config/database.js";
 import { getIntegrityHmacSecret } from "../../config/environment.js";
 import { CURRENT_PRIVACY_NOTICE_VERSION } from "../auth/auth.service.js";
+import {
+  formatDateInTimeZone,
+  formatDateTimeInTimeZone,
+  interpretUtcFieldsInTimeZone,
+} from "../../utils/timezone.js";
 
 export type CheckInInput = {
   userId: number;
@@ -81,28 +86,6 @@ function generateIntegrityHash(payload: {
     .digest("hex");
 }
 
-function formatWorkDateMexico(date: Date): string {
-  const formatter = new Intl.DateTimeFormat("en-CA", {
-    timeZone: "America/Mexico_City",
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-  });
-  return formatter.format(date); // YYYY-MM-DD
-}
-
-function formatSqlDateTimeMexico(date: Date): string {
-  const parts = new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "America/Mexico_City",
-    year: "numeric",
-    month: "2-digit",
-    minute: "2-digit",
-    second: "2-digit",
-    hour12: false,
-  }).format(date);
-  return parts; // YYYY-MM-DD HH:mm:ss
-}
-
 async function resolveEmployee(
   input: CheckInInput
 ): Promise<{ id: number; fullName: string; privacyAccepted: boolean; role: string; branchId: number | null }> {
@@ -150,7 +133,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
   }
 
   const [branchRows] = await db.query<RowDataPacket[]>(
-    `SELECT id, name, latitude, longitude, geofence_radius_meters
+    `SELECT id, name, latitude, longitude, geofence_radius_meters, timezone
      FROM branches
      WHERE id = ? AND is_active = TRUE
      LIMIT 1`,
@@ -167,6 +150,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
     latitude: Number(branchRow.latitude),
     longitude: Number(branchRow.longitude),
     geofenceRadiusMeters: Number(branchRow.geofence_radius_meters),
+    timezone: String(branchRow.timezone),
   };
 
   const { distanceMeters, withinGeofence } = isWithinGeofence(
@@ -185,8 +169,8 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
     throw new Error("Solo puedes registrar la asistencia en tu centro de trabajo asignado.");
   }
 
-  const workDate = formatWorkDateMexico(nowServer);
-  const checkInSql = formatSqlDateTimeMexico(nowServer);
+  const workDate = formatDateInTimeZone(nowServer, branch.timezone);
+  const checkInSql = formatDateTimeInTimeZone(nowServer, branch.timezone);
 
   // Evita doble registro de entrada pendiente el mismo día
   const [openRows] = await db.query<RowDataPacket[]>(
@@ -216,7 +200,10 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
     const schedule = schedRows[0]!;
     scheduleId = Number(schedule.id);
     const graceMinutes = Number(schedule.grace_period_minutes ?? 10);
-    const scheduledStartDate = new Date(schedule.scheduled_start);
+    const scheduledStartDate = interpretUtcFieldsInTimeZone(
+      new Date(schedule.scheduled_start),
+      branch.timezone,
+    );
     const diffMinutes = Math.floor(
       (nowServer.getTime() - scheduledStartDate.getTime()) / 60_000
     );

@@ -11,6 +11,12 @@ import {
   type LoginDependencies,
   type LoginUserRow,
 } from "../src/modules/auth/auth.service.ts";
+import {
+  formatDateInTimeZone,
+  formatDateTimeInTimeZone,
+  interpretUtcFieldsInTimeZone,
+  isValidTimeZone,
+} from "../src/utils/timezone.ts";
 
 type UserOverrides = {
   email?: string | null;
@@ -46,6 +52,23 @@ function makeDependencies(
     ...overrides,
   };
 }
+
+test("valida zonas IANA y calcula hora local por zona", () => {
+  const instant = new Date("2026-01-15T12:34:56.000Z");
+  assert.equal(isValidTimeZone("America/Mexico_City"), true);
+  assert.equal(isValidTimeZone("Not/A_Time_Zone"), false);
+  assert.equal(formatDateInTimeZone(instant, "America/Mexico_City"), "2026-01-15");
+  assert.equal(formatDateTimeInTimeZone(instant, "America/Mexico_City"), "2026-01-15 06:34:56");
+  assert.equal(formatDateTimeInTimeZone(instant, "America/Tijuana"), "2026-01-15 04:34:56");
+  assert.equal(
+    interpretUtcFieldsInTimeZone(new Date("2026-01-15T08:00:00.000Z"), "America/Mexico_City").toISOString(),
+    "2026-01-15T14:00:00.000Z",
+  );
+  assert.equal(
+    interpretUtcFieldsInTimeZone(new Date("2026-01-15T08:00:00.000Z"), "America/Tijuana").toISOString(),
+    "2026-01-15T16:00:00.000Z",
+  );
+});
 
 test("permite el login con correo válido y hash bcrypt correcto", async () => {
   const password = "password-only-for-this-test";

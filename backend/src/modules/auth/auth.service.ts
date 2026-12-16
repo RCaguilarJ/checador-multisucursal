@@ -2,6 +2,7 @@
 import jwt from "jsonwebtoken";
 import type { RowDataPacket } from "mysql2";
 import { getDbPool } from "../../config/database.js";
+import { isValidTimeZone } from "../../utils/timezone.js";
 
 export type UserRole = "ADMIN" | "MANAGER" | "EMPLOYEE" | "KIOSK";
 
@@ -223,7 +224,9 @@ function validateBranch(input: BranchInput): void {
   if (!input.name.trim() || !input.address.trim()) throw new Error("El nombre y la dirección son obligatorios.");
   if (!Number.isFinite(input.latitude) || Math.abs(input.latitude) > 90 || !Number.isFinite(input.longitude) || Math.abs(input.longitude) > 180) throw new Error("Selecciona una ubicación válida en el mapa.");
   if (!Number.isInteger(input.geofenceRadiusMeters) || input.geofenceRadiusMeters < 10 || input.geofenceRadiusMeters > 1000) throw new Error("El radio debe estar entre 10 y 1000 metros.");
-  if (!input.timezone.trim()) throw new Error("La zona horaria es obligatoria.");
+  if (!input.timezone.trim() || !isValidTimeZone(input.timezone.trim())) {
+    throw new Error("Selecciona una zona horaria IANA válida para la sucursal.");
+  }
 }
 
 export async function createBranch(input: BranchInput): Promise<BranchRecord> {
