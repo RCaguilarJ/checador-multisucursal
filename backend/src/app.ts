@@ -43,6 +43,7 @@ app.options("/{*path}", corsMiddleware);
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
+      connectSrc: ["'self'", "https://nominatim.openstreetmap.org"],
       imgSrc: ["'self'", "data:", "blob:", "https://*.tile.openstreetmap.org"],
     },
   },

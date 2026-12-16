@@ -53,6 +53,10 @@ test("known API health route remains available", async () => {
       response.headers.get("content-security-policy") ?? "",
       /img-src[^;]*https:\/\/\*\.tile\.openstreetmap\.org/,
     );
+    assert.match(
+      response.headers.get("content-security-policy") ?? "",
+      /connect-src[^;]*https:\/\/nominatim\.openstreetmap\.org/,
+    );
     assert.deepEqual(await response.json().then((body: { status: string }) => body.status), "ok");
   } finally {
     server.close();
