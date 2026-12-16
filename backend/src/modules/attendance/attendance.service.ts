@@ -218,11 +218,9 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
   const photoSha256 = sha256Buffer(input.photoBuffer);
   const uploadsDir = path.resolve(process.cwd(), "uploads", "attendance", workDate);
   await fs.mkdir(uploadsDir, { recursive: true });
-  const photoKey = `attendance/${workDate}/u${employee.id}_${Date.now()}_${photoSha256.slice(
-    0,
-    8
-  )}.jpg`;
-  const diskPath = path.resolve(process.cwd(), photoKey);
+  const photoFileName = `u${employee.id}_${Date.now()}_${photoSha256.slice(0, 8)}.jpg`;
+  const photoKey = `attendance/${workDate}/${photoFileName}`;
+  const diskPath = path.join(uploadsDir, photoFileName);
   await fs.writeFile(diskPath, input.photoBuffer);
 
   // Hash previo para cadena de integridad
