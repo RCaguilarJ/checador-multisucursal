@@ -23,6 +23,8 @@ export type CheckInInput = {
   originalFileName?: string;
 };
 
+export type CheckOutInput = Pick<CheckInInput, "userId" | "latitude" | "longitude">;
+
 export type CheckInResult = {
   attendanceLogId: number;
   employeeName: string;
@@ -87,7 +89,7 @@ function generateIntegrityHash(payload: {
 }
 
 async function resolveEmployee(
-  input: CheckInInput
+  input: Pick<CheckInInput, "userId">
 ): Promise<{ id: number; fullName: string; privacyAccepted: boolean; role: string; branchId: number | null }> {
   const db = getDbPool();
 
@@ -281,4 +283,95 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
   };
 }
 
+export async function processCheckOut(
+  input: CheckOutInput
+): Promise<Omit<CheckInResult, "integrityHash">> {
+  const db = getDbPool();
+  const employee = await resolveEmployee(input);
+
+  if (employee.role === "EMPLOYEE" && !employee.privacyAccepted) {
+    throw new Error(
+      "Debes aceptar el aviso de privacidad vigente antes de registrar la asistencia."
+    );
+  }
+
+  if (!Number.isFinite(input.latitude) || Math.abs(input.latitude) > 90 ||
+      !Number.isFinite(input.longitude) || Math.abs(input.longitude) > 180) {
+    throw new Error("Las coordenadas GPS están fuera de rango.");
+  }
+
+  const [openRows] = await db.query<RowDataPacket[]>(
+    `SELECT id, branch_id, work_date, late_minutes
+     FROM attendance_logs
+     WHERE user_id = ? AND check_out_at IS NULL
+     ORDER BY id DESC
+     LIMIT 1`,
+    [employee.id]
+  );
+  if (openRows.length === 0) {
+    throw new Error("No hay una entrada abierta para registrar la salida.");
+  }
+
+  const attendance = openRows[0]!;
+  const branchId = Number(attendance.branch_id);
+  if (employee.role === "EMPLOYEE" && employee.branchId !== branchId) {
+    throw new Error("Solo puedes registrar la salida en tu centro de trabajo asignado.");
+  }
+
+  const [branchRows] = await db.query<RowDataPacket[]>(
+    `SELECT id, name, latitude, longitude, geofence_radius_meters, timezone
+     FROM branches
+     WHERE id = ?
+     LIMIT 1`,
+    [branchId]
+  );
+  if (branchRows.length === 0) {
+    throw new Error("No se encontró la sucursal de la entrada abierta.");
+  }
+
+  const branchRow = branchRows[0]!;
+  const branch = {
+    id: Number(branchRow.id),
+    name: String(branchRow.name),
+    latitude: Number(branchRow.latitude),
+    longitude: Number(branchRow.longitude),
+    geofenceRadiusMeters: Number(branchRow.geofence_radius_meters),
+    timezone: String(branchRow.timezone),
+  };
+  const { distanceMeters, withinGeofence } = isWithinGeofence(
+    { latitude: input.latitude, longitude: input.longitude },
+    { latitude: branch.latitude, longitude: branch.longitude },
+    branch.geofenceRadiusMeters
+  );
+  if (!withinGeofence) {
+    throw new AttendanceValidationError(
+      `Estás a ${Math.round(distanceMeters)} m de «${branch.name}» y el radio permitido es de ${branch.geofenceRadiusMeters} m. Actualiza tu ubicación cuando estés en la sucursal.`
+    );
+  }
+
+  const workDate = attendance.work_date instanceof Date
+    ? attendance.work_date.toISOString().slice(0, 10)
+    : String(attendance.work_date).slice(0, 10);
+  const checkOutSql = formatDateTimeInTimeZone(new Date(), branch.timezone);
+  const [updateResult] = await db.query<ResultSetHeader>(
+    `UPDATE attendance_logs
+     SET check_out_at = ?, status = 'CLOSED'
+     WHERE id = ? AND check_out_at IS NULL`,
+    [checkOutSql, Number(attendance.id)]
+  );
+  if (updateResult.affectedRows !== 1) {
+    throw new Error("La entrada ya fue cerrada; actualiza la pantalla antes de volver a intentarlo.");
+  }
+
+  return {
+    attendanceLogId: Number(attendance.id),
+    employeeName: employee.fullName,
+    branchName: branch.name,
+    serverTime: checkOutSql,
+    workDate,
+    distanceMeters,
+    withinGeofence,
+    lateMinutes: Number(attendance.late_minutes ?? 0),
+  };
+}
 

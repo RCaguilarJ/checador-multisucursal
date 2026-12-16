@@ -26,7 +26,7 @@ function MapController({
     const center: LatLngExpression = hasLocation
       ? [Number(latitude), Number(longitude)]
       : defaultCenter;
-    map.setView(center, hasLocation ? Math.max(map.getZoom(), 16) : 5);
+    map.setView(center, hasLocation ? Math.max(map.getZoom(), 18) : 5);
   }, [hasLocation, latitude, longitude, map]);
 
   return null;
@@ -60,12 +60,13 @@ export function BranchLocationMap({
 
   return (
     <div className="branch-location-map overflow-hidden rounded-xl border border-slate-700">
-      <MapContainer center={center} zoom={hasLocation ? 17 : 5} scrollWheelZoom className="h-72 w-full">
+      <MapContainer center={center} zoom={hasLocation ? 18 : 5} maxZoom={19} scrollWheelZoom className="h-72 w-full">
         <MapController latitude={latitude} longitude={longitude} hasLocation={hasLocation} />
         <MapLocationPicker onSelect={onSelect} />
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          maxZoom={19}
           referrerPolicy="strict-origin-when-cross-origin"
         />
         {hasLocation && <>

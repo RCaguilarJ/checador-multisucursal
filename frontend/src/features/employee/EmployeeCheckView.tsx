@@ -46,6 +46,7 @@ export function EmployeeCheckView({
   const [submittingType, setSubmittingType] = useState<"check-in" | "check-out" | null>(
     null
   );
+  const [processingAttendance, setProcessingAttendance] = useState(false);
   const [feedback, setFeedback] = useState<{
     type: "success" | "error";
     message: string;
@@ -108,54 +109,59 @@ export function EmployeeCheckView({
   const insideGeofencePreview = !!selectedBranch && distanceMeters !== null && distanceMeters <= selectedBranch.geofenceRadiusMeters;
 
   const handleAttendanceSubmit = async (action: "check-in" | "check-out") => {
+    if (processingAttendance) return;
     setFeedback(null);
-
-    const currentGeo = await geo.refreshLocation();
-    if (!currentGeo) {
-      setFeedback({
-        type: "error",
-        message: "No se ha podido obtener tu ubicación antes de registrar la asistencia.",
-      });
-      return;
-    }
-    if (!selectedBranch) {
-      setFeedback({ type: "error", message: "No hay una sucursal activa configurada." });
-      return;
-    }
-    const currentDistance = estimateDistanceMeters(
-      currentGeo.latitude,
-      currentGeo.longitude,
-      selectedBranch.latitude,
-      selectedBranch.longitude,
-    );
-    if (currentDistance > selectedBranch.geofenceRadiusMeters) {
-      setFeedback({
-        type: "error",
-        message: `Estás a ${currentDistance} m de «${selectedBranch.name}» y el radio permitido es de ${selectedBranch.geofenceRadiusMeters} m. Actualiza tu ubicación cuando estés en la sucursal.`,
-      });
-      return;
-    }
-
-    const fileToSend = camera.photoFile ?? (await camera.capturePhoto());
-    if (!fileToSend) {
-      setFeedback({
-        type: "error",
-        message: "Debes hacerte una foto en directo con la cámara frontal.",
-      });
-      return;
-    }
-
-    setSubmittingType(action);
+    setProcessingAttendance(true);
     try {
+      const currentGeo = await geo.refreshLocation();
+      if (!currentGeo) {
+        setFeedback({
+          type: "error",
+          message: "No se ha podido obtener tu ubicación antes de registrar la asistencia.",
+        });
+        return;
+      }
+      if (!selectedBranch) {
+        setFeedback({ type: "error", message: "No hay una sucursal activa configurada." });
+        return;
+      }
+      const currentDistance = estimateDistanceMeters(
+        currentGeo.latitude,
+        currentGeo.longitude,
+        selectedBranch.latitude,
+        selectedBranch.longitude,
+      );
+      if (currentDistance > selectedBranch.geofenceRadiusMeters) {
+        setFeedback({
+          type: "error",
+          message: `Estás a ${currentDistance} m de «${selectedBranch.name}» y el radio permitido es de ${selectedBranch.geofenceRadiusMeters} m. Actualiza tu ubicación cuando estés en la sucursal.`,
+        });
+        return;
+      }
+
+      const fileToSend = action === "check-in"
+        ? camera.photoFile ?? (await camera.capturePhoto())
+        : null;
+      if (action === "check-in" && !fileToSend) {
+        setFeedback({
+          type: "error",
+          message: "Debes hacerte una foto en directo con la cámara frontal para registrar la entrada.",
+        });
+        return;
+      }
+
       const formData = new FormData();
       formData.append("branchId", String(user.branchId ?? selectedBranch.id));
       formData.append("latitude", String(currentGeo.latitude));
       formData.append("longitude", String(currentGeo.longitude));
       formData.append("accuracyMeters", String(currentGeo.accuracyMeters));
       formData.append("deviceInfo", navigator.userAgent.slice(0, 200));
-      formData.append("photo", fileToSend, fileToSend.name);
+      if (fileToSend) {
+        formData.append("photo", fileToSend, fileToSend.name);
+      }
 
       const token = localStorage.getItem("token") || "";
+      setSubmittingType(action);
       const response = await fetch(apiEndpoint(`/api/v1/attendance/${action}`), {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
@@ -167,13 +173,14 @@ export function EmployeeCheckView({
         throw new Error(data.message || "Error al registrar asistencia.");
       }
 
+      const integritySuffix = action === "check-in"
+        ? ` · Código: ${String(data.integrityHash || "").slice(0, 12)}...`
+        : "";
       setFeedback({
         type: "success",
         message: `${
           action === "check-in" ? "Entrada" : "Salida"
-        } registrada. Hora del servidor: ${data.serverTime ?? "correcta"} · Código: ${String(
-          data.integrityHash || ""
-        ).slice(0, 12)}...`,
+        } registrada. Hora del servidor: ${data.serverTime ?? "correcta"}${integritySuffix}`,
       });
     } catch (err) {
       setFeedback({
@@ -183,6 +190,7 @@ export function EmployeeCheckView({
       });
     } finally {
       setSubmittingType(null);
+      setProcessingAttendance(false);
     }
   };
 
@@ -312,19 +320,19 @@ export function EmployeeCheckView({
       <div className="grid grid-cols-2 gap-3 pt-1">
         <button
           type="button"
-          disabled={submittingType !== null || !privacyAccepted || !insideGeofencePreview}
+          disabled={processingAttendance || !privacyAccepted}
           onClick={() => void handleAttendanceSubmit("check-in")}
           className="py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-sm transition cursor-pointer"
         >
-          {submittingType === "check-in" ? "Enviando…" : "Registrar entrada"}
+          {processingAttendance && submittingType === null ? "Validando ubicación…" : submittingType === "check-in" ? "Enviando…" : "Registrar entrada"}
         </button>
         <button
           type="button"
-          disabled={submittingType !== null || !privacyAccepted || !insideGeofencePreview}
+          disabled={processingAttendance || !privacyAccepted}
           onClick={() => void handleAttendanceSubmit("check-out")}
           className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white font-semibold text-sm border border-slate-700 transition cursor-pointer"
         >
-          {submittingType === "check-out" ? "Enviando…" : "Registrar salida"}
+          {processingAttendance && submittingType === null ? "Validando ubicación…" : submittingType === "check-out" ? "Enviando…" : "Registrar salida"}
         </button>
       </div>
 
@@ -352,7 +360,7 @@ export function EmployeeCheckView({
           <h2 id="privacy-notice-title" className="mt-2 text-xl font-bold">Aviso de privacidad para el control de asistencia</h2>
           <div className="mt-4 space-y-3 text-sm leading-6 text-slate-300">
             <p>Para registrar y verificar la asistencia, el sistema trata tu nombre, código de empleado y centro de trabajo, además de la fecha y hora del registro.</p>
-            <p>Al fichar, el sistema solicita tu ubicación GPS y una fotografía en directo. También genera una huella digital SHA-256 asociada al registro para comprobar su integridad.</p>
+            <p>Al registrar una entrada, el sistema solicita tu ubicación GPS y una fotografía en directo. Para entradas y salidas se valida la ubicación; las entradas además generan una huella digital SHA-256 para comprobar su integridad.</p>
             <p>Estos datos se utilizan para gestionar y verificar la asistencia, validar que el fichaje se realiza en el centro asignado y conservar la integridad de los registros. La cámara y la ubicación solo se activan después de aceptar este aviso.</p>
             <p>Para consultar el domicilio del responsable, los plazos de conservación, posibles transferencias, las opciones para limitar el uso de tus datos y los medios para ejercer tus derechos de acceso, rectificación, cancelación u oposición, solicita el aviso integral a Administración antes de aceptar.</p>
           </div>

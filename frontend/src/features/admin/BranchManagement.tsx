@@ -4,6 +4,8 @@ import { BranchLocationMap } from "./BranchLocationMap.js";
 type Branch = { id: number; name: string; address: string; latitude: number; longitude: number; geofenceRadiusMeters: number; timezone: string; isActive: boolean };
 type BranchForm = Omit<Branch, "id" | "isActive" | "latitude" | "longitude"> & { latitude: number | ""; longitude: number | ""; isActive: boolean };
 type AddressSearchResult = { lat: string; lon: string; display_name: string };
+type Coordinates = { latitude: number; longitude: number };
+type ParsedMapsLink = { coordinates: Coordinates; isExactPin: boolean } | { address: string } | null;
 const blank: BranchForm = { name: "", address: "", latitude: "", longitude: "", geofenceRadiusMeters: 50, timezone: "America/Mexico_City", isActive: true };
 const addressSearchCache = new Map<string, AddressSearchResult[]>();
 let lastAddressSearchAt = 0;
@@ -22,6 +24,68 @@ const timeZones = [
   ["America/Tijuana", "Tijuana"],
 ] as const;
 const token = () => localStorage.getItem("token") || "";
+
+function validCoordinates(latitudeValue: string, longitudeValue: string): Coordinates | null {
+  const latitude = Number(latitudeValue);
+  const longitude = Number(longitudeValue);
+  return Number.isFinite(latitude) && Math.abs(latitude) <= 90
+    && Number.isFinite(longitude) && Math.abs(longitude) <= 180
+    ? { latitude, longitude }
+    : null;
+}
+
+function parseCoordinatePair(value: string): Coordinates | null {
+  const match = value.match(/(-?\d{1,3}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)/);
+  return match ? validCoordinates(match[1], match[2]) : null;
+}
+
+function parseGoogleMapsLink(value: string): ParsedMapsLink {
+  let url: URL;
+  try { url = new URL(value.trim()); }
+  catch { return null; }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+
+  const host = url.hostname.toLowerCase();
+  if (host !== "google.com" && !host.endsWith(".google.com")
+    && host !== "goo.gl" && host !== "maps.app.goo.gl") return null;
+
+  let decodedUrl = url.href;
+  try { decodedUrl = decodeURIComponent(decodedUrl); }
+  catch { /* Keep the original URL if it contains invalid escape sequences. */ }
+
+  const exactPin = decodedUrl.match(/!3d(-?\d{1,3}(?:\.\d+)?)!4d(-?\d{1,3}(?:\.\d+)?)/i);
+  if (exactPin) {
+    const coordinates = validCoordinates(exactPin[1], exactPin[2]);
+    if (coordinates) return { coordinates, isExactPin: true };
+  }
+
+  for (const [key, isExactPin] of [
+    ["query", true],
+    ["q", true],
+    ["destination", true],
+    ["daddr", true],
+    ["ll", false],
+    ["center", false],
+  ] as const) {
+    const parameter = url.searchParams.get(key);
+    if (!parameter) continue;
+    const coordinates = parseCoordinatePair(parameter);
+    if (coordinates) return { coordinates, isExactPin };
+  }
+
+  const mapCenter = decodedUrl.match(/@(-?\d{1,3}(?:\.\d+)?),\s*(-?\d{1,3}(?:\.\d+)?)/);
+  if (mapCenter) {
+    const coordinates = validCoordinates(mapCenter[1], mapCenter[2]);
+    if (coordinates) return { coordinates, isExactPin: false };
+  }
+
+  for (const key of ["query", "q"]) {
+    const address = url.searchParams.get(key)?.trim();
+    if (address && !/^place_id:/i.test(address)) return { address };
+  }
+
+  return null;
+}
 
 function isAddressSearchResult(value: unknown): value is AddressSearchResult {
   return typeof value === "object" && value !== null
@@ -71,6 +135,7 @@ export function BranchManagement({ apiUrl }: { apiUrl: string }) {
   const [branches, setBranches] = useState<Branch[]>([]);
   const [form, setForm] = useState<BranchForm>(blank);
   const [addressResults, setAddressResults] = useState<AddressSearchResult[]>([]);
+  const [mapsUrl, setMapsUrl] = useState("");
   const [editingId, setEditingId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -99,7 +164,7 @@ export function BranchManagement({ apiUrl }: { apiUrl: string }) {
     document.getElementById("branch-form")?.scrollIntoView({ behavior: "smooth" });
   }
 
-  function reset() { setEditingId(null); setForm(blank); setAddressResults([]); }
+  function reset() { setEditingId(null); setForm(blank); setAddressResults([]); setMapsUrl(""); }
 
   async function searchBranchAddress() {
     const query = form.address.trim();
@@ -124,6 +189,38 @@ export function BranchManagement({ apiUrl }: { apiUrl: string }) {
     }
   }
 
+  async function locateGoogleMapsLink() {
+    const parsed = parseGoogleMapsLink(mapsUrl);
+    if (!parsed) {
+      setError("No se pudieron leer coordenadas de este enlace. Los enlaces cortos de Google Maps no incluyen el punto; pega un enlace completo del marcador o usa la búsqueda por dirección.");
+      return;
+    }
+
+    setSearchingAddress(true);
+    setAddressResults([]);
+    setError("");
+    setNotice("");
+    try {
+      if ("coordinates" in parsed) {
+        setForm(current => ({ ...current, ...parsed.coordinates }));
+        setNotice(parsed.isExactPin
+          ? "Se ubicó el pin del enlace. Verifica la entrada exacta en el mapa antes de guardar."
+          : "Se ubicó el centro del mapa del enlace. El enlace no incluía un pin; arrástralo a la entrada exacta antes de guardar.");
+        return;
+      }
+
+      const results = await searchAddress(parsed.address);
+      setAddressResults(results);
+      if (results.length === 0) {
+        setNotice("No encontramos esa dirección del enlace. Prueba la búsqueda por dirección o coloca el pin manualmente.");
+      }
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : "No se pudo ubicar el enlace de Google Maps.");
+    } finally {
+      setSearchingAddress(false);
+    }
+  }
+
   function selectAddressResult(result: AddressSearchResult) {
     const latitude = Number(result.lat);
     const longitude = Number(result.lon);
@@ -139,7 +236,19 @@ export function BranchManagement({ apiUrl }: { apiUrl: string }) {
   }
 
   async function save(event: FormEvent) {
-    event.preventDefault(); setSaving(true); setError(""); setNotice("");
+    event.preventDefault(); setError(""); setNotice("");
+    if (
+      typeof form.latitude !== "number" ||
+      typeof form.longitude !== "number" ||
+      !Number.isFinite(form.latitude) ||
+      !Number.isFinite(form.longitude) ||
+      Math.abs(form.latitude) > 90 ||
+      Math.abs(form.longitude) > 180
+    ) {
+      setError("Selecciona la ubicación en el mapa o ubica un enlace antes de guardar la sucursal.");
+      return;
+    }
+    setSaving(true);
     try {
       const response = await fetch(`${apiUrl}/api/v1/auth/branches${editingId ? `/${editingId}` : ""}`, {
         method: editingId ? "PUT" : "POST",
@@ -164,7 +273,13 @@ export function BranchManagement({ apiUrl }: { apiUrl: string }) {
     } catch (cause) { setError(cause instanceof Error ? cause.message : "No se ha podido eliminar la sucursal."); }
   }
 
-  const hasCoordinates = form.latitude !== "" && form.longitude !== "";
+  const hasCoordinates =
+    typeof form.latitude === "number" &&
+    typeof form.longitude === "number" &&
+    Number.isFinite(form.latitude) &&
+    Number.isFinite(form.longitude) &&
+    Math.abs(form.latitude) <= 90 &&
+    Math.abs(form.longitude) <= 180;
   const openMaps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(form.address || `${form.latitude},${form.longitude}`)}`;
 
   return <section className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900 p-5">
@@ -178,11 +293,17 @@ export function BranchManagement({ apiUrl }: { apiUrl: string }) {
       <label className="space-y-1 text-xs text-slate-300">Dirección<input required value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} placeholder="La Antigua, Acequia 11, Ameca, Jalisco" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" /></label>
       <div className="md:col-span-2 space-y-2">
         <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-slate-300">Ubicación de la sucursal en el mapa</p><a href={openMaps} target="_blank" rel="noreferrer" className="text-xs text-emerald-400 underline">Buscar dirección en Google Maps</a></div>
-        <p className="text-xs text-slate-400">Haz clic en el punto exacto del mapa o arrastra el pin. El círculo muestra el radio autorizado para fichar; la ubicación se guardará en las coordenadas mostradas abajo.</p>
+        <p className="text-xs text-slate-400">Haz clic en el punto exacto del mapa o arrastra el pin. También puedes buscar la dirección o ubicar un enlace de Google Maps. El círculo muestra el radio autorizado para fichar.</p>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
           <p className="min-w-0 flex-1 text-xs text-slate-400">La búsqueda envía esta dirección a OpenStreetMap. El resultado puede ser aproximado; confirma la entrada exacta arrastrando el pin.</p>
           <button type="button" disabled={searchingAddress || !form.address.trim()} onClick={() => void searchBranchAddress()} className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200 disabled:opacity-50">
             {searchingAddress ? "Buscando…" : "Buscar dirección"}
+          </button>
+        </div>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <input aria-label="Enlace de Google Maps" value={mapsUrl} onChange={e => setMapsUrl(e.target.value)} placeholder="Pega aquí el enlace completo del pin de Google Maps" className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" />
+          <button type="button" disabled={searchingAddress || !mapsUrl.trim()} onClick={() => void locateGoogleMapsLink()} className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200 disabled:opacity-50">
+            {searchingAddress ? "Buscando…" : "Ubicar enlace"}
           </button>
         </div>
         {addressResults.length > 0 && <ul aria-label="Resultados de búsqueda de dirección" className="max-h-40 space-y-1 overflow-y-auto rounded-lg border border-slate-700 p-2">
@@ -201,8 +322,6 @@ export function BranchManagement({ apiUrl }: { apiUrl: string }) {
         />
         {!hasCoordinates && <p className="rounded-lg border border-slate-700 p-3 text-xs text-amber-200">Haz clic en el mapa para elegir la ubicación. No se asignará una ubicación predeterminada.</p>}
       </div>
-      <label className="space-y-1 text-xs text-slate-300">Latitud<input required type="number" step="any" min="-90" max="90" value={form.latitude} onChange={e => setForm({ ...form, latitude: e.target.value === "" ? "" : Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" /></label>
-      <label className="space-y-1 text-xs text-slate-300">Longitud<input required type="number" step="any" min="-180" max="180" value={form.longitude} onChange={e => setForm({ ...form, longitude: e.target.value === "" ? "" : Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" /></label>
       <label className="space-y-1 text-xs text-slate-300">Radio permitido para fichar (metros)<input required type="number" min="10" max="1000" value={form.geofenceRadiusMeters} onChange={e => setForm({ ...form, geofenceRadiusMeters: Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" /></label>
       <label className="space-y-1 text-xs text-slate-300">Zona horaria de la sucursal
         <select required value={form.timezone} onChange={e => setForm({ ...form, timezone: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white">
@@ -212,9 +331,9 @@ export function BranchManagement({ apiUrl }: { apiUrl: string }) {
         <span className="block text-slate-500">Se guardará como zona IANA y aplicará las reglas locales de horario de verano.</span>
       </label>
       {editingId && <label className="flex items-center gap-2 text-xs text-slate-300"><input type="checkbox" checked={form.isActive} onChange={e => setForm({ ...form, isActive: e.target.checked })} />Sucursal activa</label>}
-      <div className="flex flex-wrap gap-2 md:col-span-2"><button disabled={saving} className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-bold text-slate-950 disabled:opacity-50">{saving ? "Guardando…" : editingId ? "Guardar cambios" : "Crear sucursal"}</button>{editingId && <button type="button" onClick={reset} className="rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-200">Cancelar</button>}</div>
+      <div className="flex flex-wrap gap-2 md:col-span-2"><button disabled={saving || !hasCoordinates} className="rounded-lg bg-emerald-500 px-4 py-2 text-sm font-bold text-slate-950 disabled:opacity-50">{saving ? "Guardando…" : editingId ? "Guardar cambios" : "Crear sucursal"}</button>{editingId && <button type="button" onClick={reset} className="rounded-lg border border-slate-700 px-4 py-2 text-sm text-slate-200">Cancelar</button>}</div>
     </form>
 
-    {loading ? <p className="text-sm text-slate-400">Cargando sucursales…</p> : <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-slate-800 text-slate-400"><th className="py-2 pr-3">Sucursal</th><th className="py-2 pr-3">Dirección</th><th className="py-2 pr-3">Ubicación</th><th className="py-2 pr-3">Estado</th><th className="py-2">Acciones</th></tr></thead><tbody className="divide-y divide-slate-800 text-slate-200">{branches.map(branch => <tr key={branch.id}><td className="py-3 pr-3">{branch.name}<div className="text-xs text-slate-500">Radio: {branch.geofenceRadiusMeters} m</div></td><td className="py-3 pr-3">{branch.address}</td><td className="py-3 pr-3 font-mono text-xs">{branch.latitude.toFixed(6)}, {branch.longitude.toFixed(6)}</td><td className="py-3 pr-3">{branch.isActive ? "Activa" : "Inactiva"}</td><td className="py-3"><div className="flex gap-2"><button onClick={() => edit(branch)} className="text-emerald-400 underline">Editar</button><button onClick={() => void remove(branch)} className="text-rose-400 underline">Borrar</button></div></td></tr>)}</tbody></table></div>}
+    {loading ? <p className="text-sm text-slate-400">Cargando sucursales…</p> : <div className="overflow-x-auto"><table className="w-full text-left text-sm"><thead><tr className="border-b border-slate-800 text-slate-400"><th className="py-2 pr-3">Sucursal</th><th className="py-2 pr-3">Dirección</th><th className="py-2 pr-3">Mapa</th><th className="py-2 pr-3">Estado</th><th className="py-2">Acciones</th></tr></thead><tbody className="divide-y divide-slate-800 text-slate-200">{branches.map(branch => <tr key={branch.id}><td className="py-3 pr-3">{branch.name}<div className="text-xs text-slate-500">Radio: {branch.geofenceRadiusMeters} m</div></td><td className="py-3 pr-3">{branch.address}</td><td className="py-3 pr-3"><a href={`https://www.google.com/maps/search/?api=1&query=${branch.latitude},${branch.longitude}`} target="_blank" rel="noreferrer" className="text-emerald-400 underline">Ver ubicación</a></td><td className="py-3 pr-3">{branch.isActive ? "Activa" : "Inactiva"}</td><td className="py-3"><div className="flex gap-2"><button onClick={() => edit(branch)} className="text-emerald-400 underline">Editar</button><button onClick={() => void remove(branch)} className="text-rose-400 underline">Borrar</button></div></td></tr>)}</tbody></table></div>}
   </section>;
 }

@@ -1,6 +1,12 @@
 ﻿import { Router, type Request, type Response } from "express";
 import multer from "multer";
-import { AttendanceValidationError, processCheckIn, type CheckInInput } from "./attendance.service.js";
+import {
+  AttendanceValidationError,
+  processCheckIn,
+  processCheckOut,
+  type CheckInInput,
+  type CheckOutInput,
+} from "./attendance.service.js";
 import { allowRoles, requireAuth } from "../auth/auth.middleware.js";
 
 const upload = multer({
@@ -90,6 +96,47 @@ attendanceRouter.post(
         code: typeof errorCode === "string" && /^[A-Z0-9_]+$/i.test(errorCode) ? errorCode : undefined,
       });
       res.status(500).json({ message: "No se ha podido registrar la entrada." });
+    }
+  }
+);
+
+attendanceRouter.post(
+  "/check-out",
+  requireAuth,
+  allowRoles("EMPLOYEE"),
+  uploadAttendancePhoto,
+  async (req: Request, res: Response) => {
+    try {
+      const latitude = Number(req.body.latitude);
+      const longitude = Number(req.body.longitude);
+
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+        res.status(400).json({ message: "Coordenadas GPS inválidas." });
+        return;
+      }
+
+      const payload: CheckOutInput = {
+        userId: req.authUser!.id,
+        latitude,
+        longitude,
+      };
+
+      const result = await processCheckOut(payload);
+      res.status(200).json(result);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "";
+      const isExpectedValidationError = error instanceof AttendanceValidationError
+        || /usuario no encontrado|sesión no corresponde|aviso de privacidad|coordenadas GPS|no hay una entrada abierta|solo puedes registrar|no se encontró la sucursal|entrada ya fue cerrada/i.test(message);
+      if (isExpectedValidationError) {
+        res.status(400).json({ message });
+        return;
+      }
+      const errorCode = error && typeof error === "object" && "code" in error ? error.code : undefined;
+      console.error("[ATTENDANCE] No se pudo registrar la salida.", {
+        name: error instanceof Error ? error.name : typeof error,
+        code: typeof errorCode === "string" && /^[A-Z0-9_]+$/i.test(errorCode) ? errorCode : undefined,
+      });
+      res.status(500).json({ message: "No se ha podido registrar la salida." });
     }
   }
 );
