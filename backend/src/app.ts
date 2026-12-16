@@ -40,7 +40,13 @@ const corsMiddleware = cors({
 
 app.use(corsMiddleware);
 app.options("/{*path}", corsMiddleware);
-app.use(helmet());
+app.use(helmet({
+  contentSecurityPolicy: {
+    directives: {
+      imgSrc: ["'self'", "data:", "blob:", "https://*.tile.openstreetmap.org"],
+    },
+  },
+}));
 
 app.get("/health", (_req: Request, res: Response) => {
   res.status(200).json({ status: "ok" });

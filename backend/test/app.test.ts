@@ -49,6 +49,10 @@ test("known API health route remains available", async () => {
   try {
     const response = await fetch(`http://127.0.0.1:${address.port}/api/health`);
     assert.equal(response.status, 200);
+    assert.match(
+      response.headers.get("content-security-policy") ?? "",
+      /img-src[^;]*https:\/\/\*\.tile\.openstreetmap\.org/,
+    );
     assert.deepEqual(await response.json().then((body: { status: string }) => body.status), "ok");
   } finally {
     server.close();
