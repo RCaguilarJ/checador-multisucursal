@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
+import { BranchLocationMap } from "./BranchLocationMap.js";
 
 type Branch = { id: number; name: string; address: string; latitude: number; longitude: number; geofenceRadiusMeters: number; timezone: string; isActive: boolean };
 type BranchForm = Omit<Branch, "id" | "isActive" | "latitude" | "longitude"> & { latitude: number | ""; longitude: number | ""; isActive: boolean };
@@ -128,7 +129,6 @@ export function BranchManagement({ apiUrl }: { apiUrl: string }) {
   }
 
   const hasCoordinates = form.latitude !== "" && form.longitude !== "";
-  const mapUrl = hasCoordinates ? `https://www.google.com/maps?q=${form.latitude},${form.longitude}&z=16&output=embed` : "";
   const openMaps = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(form.address || `${form.latitude},${form.longitude}`)}`;
 
   return <section className="space-y-5 rounded-2xl border border-slate-800 bg-slate-900 p-5">
@@ -141,13 +141,22 @@ export function BranchManagement({ apiUrl }: { apiUrl: string }) {
       <label className="space-y-1 text-xs text-slate-300">Nombre de la sucursal<input required value={form.name} onChange={e => setForm({ ...form, name: e.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" /></label>
       <label className="space-y-1 text-xs text-slate-300">Dirección<input required value={form.address} onChange={e => setForm({ ...form, address: e.target.value })} placeholder="Calle, número, ciudad" className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" /></label>
       <div className="md:col-span-2 space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-slate-300">Ubicación de la sucursal en Google Maps</p><a href={openMaps} target="_blank" rel="noreferrer" className="text-xs text-emerald-400 underline">Abrir Google Maps y buscar la dirección</a></div>
-        <p className="text-xs text-slate-400">Google Maps se abre en otra pestaña y no cambia este formulario automáticamente. Pega aquí las coordenadas copiadas (latitud,longitud) o el enlace completo del punto para aplicarlo.</p>
+        <div className="flex flex-wrap items-center justify-between gap-2"><p className="text-xs text-slate-300">Ubicación de la sucursal en el mapa</p><a href={openMaps} target="_blank" rel="noreferrer" className="text-xs text-emerald-400 underline">Buscar dirección en Google Maps</a></div>
+        <p className="text-xs text-slate-400">Haz clic en el punto exacto del mapa o arrastra el pin. El círculo muestra el radio autorizado para fichar; la ubicación se guardará en las coordenadas mostradas abajo.</p>
         <div className="flex flex-col gap-2 sm:flex-row">
           <input aria-label="Coordenadas o enlace de Google Maps" value={mapsLocation} onChange={e => setMapsLocation(e.target.value)} placeholder="20.6597, -103.3496 o enlace de Google Maps" className="min-w-0 flex-1 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" />
           <button type="button" onClick={applyMapsLocation} className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200">Aplicar ubicación</button>
         </div>
-        {hasCoordinates ? <iframe title="Vista previa de ubicación de la sucursal" src={mapUrl} loading="lazy" referrerPolicy="no-referrer-when-downgrade" className="h-64 w-full rounded-xl border border-slate-700" /> : <p className="rounded-lg border border-slate-700 p-3 text-xs text-amber-200">Aún no hay una ubicación seleccionada. No se asignará una ubicación predeterminada.</p>}
+        <BranchLocationMap
+          latitude={form.latitude}
+          longitude={form.longitude}
+          radiusMeters={form.geofenceRadiusMeters}
+          onSelect={(latitude, longitude) => {
+            setForm(current => ({ ...current, latitude, longitude }));
+            setError("");
+          }}
+        />
+        {!hasCoordinates && <p className="rounded-lg border border-slate-700 p-3 text-xs text-amber-200">Haz clic en el mapa para elegir la ubicación. No se asignará una ubicación predeterminada.</p>}
       </div>
       <label className="space-y-1 text-xs text-slate-300">Latitud<input required type="number" step="any" min="-90" max="90" value={form.latitude} onChange={e => setForm({ ...form, latitude: e.target.value === "" ? "" : Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" /></label>
       <label className="space-y-1 text-xs text-slate-300">Longitud<input required type="number" step="any" min="-180" max="180" value={form.longitude} onChange={e => setForm({ ...form, longitude: e.target.value === "" ? "" : Number(e.target.value) })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" /></label>

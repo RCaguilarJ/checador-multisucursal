@@ -110,7 +110,7 @@ export function EmployeeCheckView({
   const handleAttendanceSubmit = async (action: "check-in" | "check-out") => {
     setFeedback(null);
 
-    const currentGeo = geo.position ?? (await geo.refreshLocation());
+    const currentGeo = await geo.refreshLocation();
     if (!currentGeo) {
       setFeedback({
         type: "error",
@@ -235,6 +235,14 @@ export function EmployeeCheckView({
               Para fichar, debes estar dentro del radio de {selectedBranch.geofenceRadiusMeters} m de esta sucursal.
             </p>
           )}
+          {selectedBranch && <a
+            href={`https://www.google.com/maps/search/?api=1&query=${selectedBranch.latitude},${selectedBranch.longitude}`}
+            target="_blank"
+            rel="noreferrer"
+            className="mt-1 inline-block text-xs text-emerald-400 underline"
+          >
+            Ver ubicación guardada de la sucursal
+          </a>}
         </div>
         <button
           type="button"

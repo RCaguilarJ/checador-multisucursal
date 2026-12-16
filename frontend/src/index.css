@@ -26,3 +26,24 @@ button,
 select {
   font: inherit;
 }
+
+.branch-location-map .leaflet-container {
+  height: 18rem;
+  background: #0f172a;
+}
+
+.branch-location-marker {
+  border: 0;
+  background: transparent;
+}
+
+.branch-location-marker span {
+  display: block;
+  width: 20px;
+  height: 20px;
+  border: 3px solid white;
+  border-radius: 50% 50% 50% 0;
+  background: #ef4444;
+  box-shadow: 0 1px 5px #0009;
+  transform: rotate(-45deg);
+}
