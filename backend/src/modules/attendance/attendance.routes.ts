@@ -1,9 +1,12 @@
 ﻿import { Router, type Request, type Response } from "express";
+import { formatDateInTimeZone } from "../../utils/timezone.js";
 import multer from "multer";
 import {
   AttendanceValidationError,
+  listAttendanceRecords,
   processCheckIn,
   processCheckOut,
+  resolveAttendancePhotoPath,
   type CheckInInput,
   type CheckOutInput,
 } from "./attendance.service.js";
@@ -24,6 +27,57 @@ const upload = multer({
 export const attendanceRouter = Router();
 
 const uploadAttendancePhoto = upload.single("photo");
+const adminOnly = [requireAuth, allowRoles("ADMIN")];
+
+attendanceRouter.get("/records", ...adminOnly, async (req: Request, res: Response) => {
+  const workDate = typeof req.query.date === "string"
+    ? req.query.date
+    : formatDateInTimeZone(new Date(), "America/Mexico_City");
+  const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(workDate)
+    ? new Date(`${workDate}T00:00:00.000Z`)
+    : null;
+  if (!parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== workDate) {
+    res.status(400).json({ message: "La fecha consultada no es válida." });
+    return;
+  }
+
+  try {
+    res.json({ records: await listAttendanceRecords(workDate) });
+  } catch {
+    console.error("[ATTENDANCE] No se pudieron cargar los registros de asistencia.");
+    res.status(500).json({ message: "No se pudieron cargar los registros de asistencia." });
+  }
+});
+
+attendanceRouter.get("/records/:id/photo", ...adminOnly, async (req: Request, res: Response) => {
+  const attendanceLogId = Number(req.params.id);
+  if (!Number.isInteger(attendanceLogId) || attendanceLogId <= 0) {
+    res.status(400).json({ message: "El identificador del registro no es válido." });
+    return;
+  }
+
+  try {
+    const photoPath = await resolveAttendancePhotoPath(attendanceLogId);
+    if (!photoPath) {
+      res.status(404).json({ message: "No hay fotografía para este registro." });
+      return;
+    }
+
+    res.sendFile(photoPath, { headers: { "Cache-Control": "private, no-store" } }, (error) => {
+      if (!error) return;
+      const errorCode = "code" in error ? error.code : undefined;
+      if (errorCode === "ENOENT") {
+        if (!res.headersSent) res.status(404).json({ message: "La fotografía ya no está disponible." });
+        return;
+      }
+      console.error("[ATTENDANCE] No se pudo recuperar una fotografía de asistencia.");
+      if (!res.headersSent) res.status(500).json({ message: "No se pudo recuperar la fotografía." });
+    });
+  } catch {
+    console.error("[ATTENDANCE] No se pudo recuperar una fotografía de asistencia.");
+    res.status(500).json({ message: "No se pudo recuperar la fotografía." });
+  }
+});
 
 attendanceRouter.post(
   "/check-in",

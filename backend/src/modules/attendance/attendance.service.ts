@@ -37,11 +37,93 @@ export type CheckInResult = {
   integrityHash: string;
 };
 
+export type AttendanceRecord = {
+  id: number;
+  workDate: string;
+  employeeName: string;
+  employeeCode: string;
+  email: string;
+  branchName: string;
+  checkInTime: string;
+  checkOutTime: string | null;
+  distanceMeters: number;
+  withinGeofence: boolean;
+  lateMinutes: number;
+  integrityHash: string;
+  hasPhoto: boolean;
+};
+
 export class AttendanceValidationError extends Error {
   constructor(message: string) {
     super(message);
     this.name = "AttendanceValidationError";
   }
+}
+
+export async function listAttendanceRecords(workDate: string): Promise<AttendanceRecord[]> {
+  const [rows] = await getDbPool().query<RowDataPacket[]>(
+    `SELECT al.id,
+            DATE_FORMAT(al.work_date, '%Y-%m-%d') AS work_date,
+            u.full_name AS employee_name,
+            u.employee_code,
+            u.email,
+            b.name AS branch_name,
+            DATE_FORMAT(al.check_in_at, '%H:%i:%s') AS check_in_time,
+            DATE_FORMAT(al.check_out_at, '%H:%i:%s') AS check_out_time,
+            al.check_in_distance_meters,
+            al.check_in_is_within_geofence,
+            al.late_minutes,
+            al.integrity_hash,
+            al.check_in_photo_key
+     FROM attendance_logs al
+     INNER JOIN users u ON u.id = al.user_id
+     INNER JOIN branches b ON b.id = al.branch_id
+     WHERE al.work_date = ? AND u.role = 'EMPLOYEE'
+     ORDER BY al.check_in_at DESC, al.id DESC`,
+    [workDate]
+  );
+
+  return rows.map((row) => ({
+    id: Number(row.id),
+    workDate: String(row.work_date),
+    employeeName: String(row.employee_name),
+    employeeCode: String(row.employee_code),
+    email: String(row.email ?? ""),
+    branchName: String(row.branch_name),
+    checkInTime: String(row.check_in_time),
+    checkOutTime: row.check_out_time === null ? null : String(row.check_out_time),
+    distanceMeters: Number(row.check_in_distance_meters),
+    withinGeofence: Boolean(row.check_in_is_within_geofence),
+    lateMinutes: Number(row.late_minutes ?? 0),
+    integrityHash: String(row.integrity_hash),
+    hasPhoto: typeof row.check_in_photo_key === "string" && row.check_in_photo_key.length > 0,
+  }));
+}
+
+export async function resolveAttendancePhotoPath(attendanceLogId: number): Promise<string | null> {
+  const [rows] = await getDbPool().query<RowDataPacket[]>(
+    `SELECT check_in_photo_key
+     FROM attendance_logs
+     WHERE id = ?
+     LIMIT 1`,
+    [attendanceLogId]
+  );
+  if (rows.length === 0) {
+    return null;
+  }
+
+  const photoKey = rows[0]!.check_in_photo_key;
+  if (typeof photoKey !== "string") return null;
+  if (!/^attendance\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_.-]+$/.test(photoKey)) {
+    throw new Error("La ruta de la fotografía guardada no es válida.");
+  }
+
+  const uploadsDirectory = path.resolve(process.cwd(), "uploads");
+  const photoPath = path.resolve(uploadsDirectory, ...photoKey.split("/"));
+  if (!photoPath.startsWith(`${uploadsDirectory}${path.sep}`)) {
+    throw new Error("La ruta de la fotografía guardada no es válida.");
+  }
+  return photoPath;
 }
 
 function isWithinGeofence(

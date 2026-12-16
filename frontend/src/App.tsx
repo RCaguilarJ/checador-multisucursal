@@ -16,6 +16,34 @@ type User = {
   privacyNoticeAccepted: boolean;
 };
 
+type AttendanceRecord = {
+  id: number;
+  workDate: string;
+  employeeName: string;
+  employeeCode: string;
+  email: string;
+  branchName: string;
+  checkInTime: string;
+  checkOutTime: string | null;
+  distanceMeters: number;
+  withinGeofence: boolean;
+  lateMinutes: number;
+  integrityHash: string;
+  hasPhoto: boolean;
+};
+
+function currentMexicoDate(): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: "America/Mexico_City",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(new Date());
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((value) => value.type === type)?.value ?? "";
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
 async function readResponse(response: Response) {
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
@@ -145,6 +173,77 @@ export default function App() {
 
 function AdminPanel() {
   const [section, setSection] = useState<"overview" | "accounts" | "branches">("overview");
+  const [workDate, setWorkDate] = useState(currentMexicoDate);
+  const [records, setRecords] = useState<AttendanceRecord[]>([]);
+  const [recordsLoading, setRecordsLoading] = useState(true);
+  const [recordsError, setRecordsError] = useState("");
+  const [selectedPhoto, setSelectedPhoto] = useState<{ id: number; url: string } | null>(null);
+  const [photoLoadingId, setPhotoLoadingId] = useState<number | null>(null);
+  const [photoError, setPhotoError] = useState("");
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const loadRecords = async () => {
+      setRecordsLoading(true);
+      setRecordsError("");
+      setRecords([]);
+      try {
+        const token = localStorage.getItem("token") || "";
+        const response = await fetch(
+          apiEndpoint(`/api/v1/attendance/records?date=${encodeURIComponent(workDate)}`),
+          {
+            headers: { Authorization: `Bearer ${token}` },
+            signal: controller.signal,
+          }
+        );
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          throw new Error(data.message || "No se pudieron cargar los registros de asistencia.");
+        }
+        if (!Array.isArray(data.records)) {
+          throw new Error("El servidor devolvió una respuesta de asistencia no válida.");
+        }
+        setRecords(data.records);
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setRecordsError(error instanceof Error ? error.message : "No se pudieron cargar los registros de asistencia.");
+        }
+      } finally {
+        if (!controller.signal.aborted) setRecordsLoading(false);
+      }
+    };
+    void loadRecords();
+    return () => controller.abort();
+  }, [workDate]);
+
+  useEffect(() => () => {
+    if (selectedPhoto) URL.revokeObjectURL(selectedPhoto.url);
+  }, [selectedPhoto]);
+
+  async function showEvidence(record: AttendanceRecord) {
+    setPhotoLoadingId(record.id);
+    setPhotoError("");
+    try {
+      const token = localStorage.getItem("token") || "";
+      const response = await fetch(
+        apiEndpoint(`/api/v1/attendance/records/${record.id}/photo`),
+        { headers: { Authorization: `Bearer ${token}` } }
+      );
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.message || "No se pudo cargar la fotografía.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      setSelectedPhoto({ id: record.id, url });
+    } catch (error) {
+      setPhotoError(error instanceof Error ? error.message : "No se pudo cargar la fotografía.");
+    } finally {
+      setPhotoLoadingId(null);
+    }
+  }
+
+  const pendingCheckOuts = records.filter((record) => record.checkOutTime === null).length;
+
   return (
     <section className="space-y-5">
       <nav className="flex flex-wrap gap-2" aria-label="Secciones de administración">
@@ -152,45 +251,114 @@ function AdminPanel() {
         <button type="button" onClick={() => setSection("accounts")} className={`rounded-lg px-4 py-2 text-sm font-semibold ${section === "accounts" ? "bg-emerald-500 text-slate-950" : "border border-slate-700 text-slate-300"}`}>Cuentas de acceso</button>
         <button type="button" onClick={() => setSection("branches")} className={`rounded-lg px-4 py-2 text-sm font-semibold ${section === "branches" ? "bg-emerald-500 text-slate-950" : "border border-slate-700 text-slate-300"}`}>Sucursales</button>
       </nav>
-      {section === "accounts" ? <UserManagement apiUrl={API_URL} /> : section === "branches" ? <BranchManagement apiUrl={API_URL} /> : <>
-      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {[
-          { name: "Restaurante Matriz", active: "8/10 en turno", alerts: "1 retraso" },
-          { name: "Cafetería 1 - Centro", active: "3/3 en turno", alerts: "Sin avisos" },
-          { name: "Cafetería 2 - Chapalita", active: "2/3 en turno", alerts: "1 salida pendiente" },
-          { name: "Cafetería 3 - Tlaquepaque", active: "3/3 en turno", alerts: "Límite de 46 h: 2 avisos" },
-        ].map((branch) => (
-          <article key={branch.name} className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900 p-4">
-            <p className="text-xs text-slate-400">Centro de trabajo</p>
-            <h2 className="text-sm font-bold text-white">{branch.name}</h2>
-            <p className="text-lg font-semibold text-emerald-400">{branch.active}</p>
-            <p className="text-xs text-amber-300">{branch.alerts}</p>
-          </article>
-        ))}
-      </div>
+      {section === "accounts" ? <UserManagement apiUrl={API_URL} /> : section === "branches" ? <BranchManagement apiUrl={API_URL} /> : (
+        <>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <article className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
+              <p className="text-xs text-slate-400">Registros del día</p>
+              <p className="mt-1 text-xl font-semibold text-emerald-400">{recordsLoading ? "…" : records.length}</p>
+            </article>
+            <article className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
+              <p className="text-xs text-slate-400">Salidas pendientes</p>
+              <p className="mt-1 text-xl font-semibold text-amber-300">{recordsLoading ? "…" : pendingCheckOuts}</p>
+            </article>
+          </div>
 
-      <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
-        <h2 className="text-base font-bold text-white">Registro de asistencia e integridad</h2>
-        <p className="mt-1 text-xs text-slate-400">
-          Cada registro incluye la hora oficial, la zona de fichaje, una fotografía y un código SHA-256.
-        </p>
-        <div className="mt-5 overflow-x-auto">
-          <table className="w-full border-collapse text-left text-xs">
-            <thead>
-              <tr className="border-b border-slate-800 text-slate-400">
-                <th className="py-2.5 pr-4">Empleado</th><th className="py-2.5 pr-4">Centro</th>
-                <th className="py-2.5 pr-4">Entrada</th><th className="py-2.5 pr-4">Zona de fichaje</th>
-                <th className="py-2.5 pr-4">Horas semanales</th><th className="py-2.5">Código SHA-256</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70 text-slate-200">
-              <tr><td className="py-2.5 pr-4">Carlos Mendoza</td><td className="py-2.5 pr-4">Restaurante Matriz</td><td className="py-2.5 pr-4">15:02:11</td><td className="py-2.5 pr-4 text-emerald-400">Dentro (12 m)</td><td className="py-2.5 pr-4">38,5 h / 46 h</td><td className="py-2.5 font-mono text-slate-400">9f86d081...4c2a</td></tr>
-              <tr><td className="py-2.5 pr-4">Valeria Ríos</td><td className="py-2.5 pr-4">Cafetería 1 - Centro</td><td className="py-2.5 pr-4">08:04:40</td><td className="py-2.5 pr-4 text-emerald-400">Dentro (6 m)</td><td className="py-2.5 pr-4 text-amber-300">45 h / 46 h</td><td className="py-2.5 font-mono text-slate-400">3e7b19c4...8d11</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </section>
-      </>}
+          <section className="rounded-2xl border border-slate-800 bg-slate-900 p-5">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-white">Registro de asistencia y evidencias</h2>
+                <p className="mt-1 text-xs text-slate-400">
+                  Consulta los horarios, correos y evidencia registrada para cada empleado.
+                </p>
+              </div>
+              <label className="flex items-center gap-2 text-sm text-slate-300">
+                Fecha
+                <input
+                  type="date"
+                  value={workDate}
+                  onChange={(event) => setWorkDate(event.target.value)}
+                  className="rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-white"
+                />
+              </label>
+            </div>
+
+            {recordsError && <p role="alert" className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">{recordsError}</p>}
+            {photoError && <p role="alert" className="mt-4 rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">{photoError}</p>}
+            <div className="mt-5 overflow-x-auto">
+              <table className="w-full border-collapse text-left text-xs">
+                <thead>
+                  <tr className="border-b border-slate-800 text-slate-400">
+                    <th className="py-2.5 pr-4">Empleado</th>
+                    <th className="py-2.5 pr-4">Correo</th>
+                    <th className="py-2.5 pr-4">Centro</th>
+                    <th className="py-2.5 pr-4">Entrada</th>
+                    <th className="py-2.5 pr-4">Salida</th>
+                    <th className="py-2.5 pr-4">Zona de fichaje</th>
+                    <th className="py-2.5 pr-4">Evidencia</th>
+                    <th className="py-2.5">Código SHA-256</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-800/70 text-slate-200">
+                  {recordsLoading ? (
+                    <tr><td colSpan={8} className="py-5 text-center text-slate-400">Cargando registros…</td></tr>
+                  ) : records.length === 0 ? (
+                    <tr><td colSpan={8} className="py-5 text-center text-slate-400">No hay registros para esta fecha.</td></tr>
+                  ) : records.map((record) => (
+                    <tr key={record.id}>
+                      <td className="py-2.5 pr-4">
+                        <span className="block font-medium">{record.employeeName}</span>
+                        <span className="text-slate-400">{record.employeeCode}</span>
+                      </td>
+                      <td className="py-2.5 pr-4">{record.email || "Sin correo"}</td>
+                      <td className="py-2.5 pr-4">{record.branchName}</td>
+                      <td className="py-2.5 pr-4">{record.checkInTime}</td>
+                      <td className={`py-2.5 pr-4 ${record.checkOutTime ? "" : "text-amber-300"}`}>
+                        {record.checkOutTime ?? "Pendiente"}
+                      </td>
+                      <td className={`py-2.5 pr-4 ${record.withinGeofence ? "text-emerald-400" : "text-rose-400"}`}>
+                        {record.withinGeofence ? "Dentro" : "Fuera"} ({record.distanceMeters.toLocaleString("es-MX", { maximumFractionDigits: 1 })} m)
+                      </td>
+                      <td className="py-2.5 pr-4">
+                        {record.hasPhoto ? (
+                          <button
+                            type="button"
+                            onClick={() => void showEvidence(record)}
+                            disabled={photoLoadingId === record.id}
+                            className="text-emerald-300 underline hover:text-emerald-200 disabled:opacity-50"
+                          >
+                            {photoLoadingId === record.id ? "Cargando…" : "Ver foto"}
+                          </button>
+                        ) : <span className="text-slate-500">No disponible</span>}
+                      </td>
+                      <td className="py-2.5 font-mono text-slate-400" title={record.integrityHash}>
+                        {record.integrityHash ? `${record.integrityHash.slice(0, 12)}…${record.integrityHash.slice(-8)}` : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </section>
+          {selectedPhoto && (
+            <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4" role="presentation" onClick={() => setSelectedPhoto(null)}>
+              <section
+                role="dialog"
+                aria-modal="true"
+                aria-label="Evidencia fotográfica de entrada"
+                className="w-full max-w-2xl rounded-2xl border border-slate-700 bg-slate-950 p-4 shadow-2xl"
+                onClick={(event) => event.stopPropagation()}
+              >
+                <div className="mb-3 flex items-center justify-between gap-3">
+                  <h2 className="font-semibold text-white">Evidencia de entrada</h2>
+                  <button type="button" onClick={() => setSelectedPhoto(null)} className="rounded-lg border border-slate-700 px-3 py-1.5 text-sm text-slate-200 hover:bg-slate-800">Cerrar</button>
+                </div>
+                <img src={selectedPhoto.url} alt={`Fotografía de evidencia del registro ${selectedPhoto.id}`} className="max-h-[75vh] w-full rounded-lg object-contain" />
+              </section>
+            </div>
+          )}
+        </>
+      )}
     </section>
   );
 }
