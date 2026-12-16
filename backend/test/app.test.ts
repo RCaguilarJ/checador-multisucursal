@@ -6,11 +6,19 @@ import { dirname, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import app from "../src/app.js";
+import { parseEmployeeIdFilter } from "../src/modules/attendance/attendance.routes.js";
 
 const frontendIndexPath = resolve(
   dirname(fileURLToPath(import.meta.url)),
   "../../frontend/dist/index.html",
 );
+
+test("attendance weekly filter accepts all employees or a specific employee id", () => {
+  assert.equal(parseEmployeeIdFilter("all"), null);
+  assert.equal(parseEmployeeIdFilter(undefined), null);
+  assert.equal(parseEmployeeIdFilter("42"), 42);
+  assert.throws(() => parseEmployeeIdFilter("invalid"), /El empleado consultado no es válido/);
+});
 
 test("root and frontend routes serve the built React index", async (t) => {
   if (!existsSync(frontendIndexPath)) {

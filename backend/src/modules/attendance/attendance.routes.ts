@@ -32,6 +32,18 @@ export const attendanceRouter = Router();
 const uploadAttendancePhoto = upload.single("photo");
 const adminOnly = [requireAuth, allowRoles("ADMIN")];
 
+export function parseEmployeeIdFilter(value: unknown): number | null {
+  if (value === undefined || value === "all") return null;
+  if (typeof value !== "string") {
+    throw new Error("El empleado consultado no es válido.");
+  }
+  const employeeId = Number(value);
+  if (!Number.isInteger(employeeId) || employeeId <= 0) {
+    throw new Error("El empleado consultado no es válido.");
+  }
+  return employeeId;
+}
+
 attendanceRouter.get("/records", ...adminOnly, async (req: Request, res: Response) => {
   const workDate = typeof req.query.date === "string"
     ? req.query.date
@@ -67,16 +79,13 @@ attendanceRouter.get("/consultations/weekly", ...adminOnly, async (req: Request,
     return;
   }
 
-  const employeeIdValue = req.query.employeeId;
-  let employeeId: number | null = null;
-  if (typeof employeeIdValue === "string" && employeeIdValue !== "all") {
-    employeeId = Number(employeeIdValue);
-    if (!Number.isInteger(employeeId) || employeeId <= 0) {
-      res.status(400).json({ message: "El empleado consultado no es válido." });
-      return;
-    }
-  } else if (employeeIdValue !== undefined) {
-    res.status(400).json({ message: "El empleado consultado no es válido." });
+  let employeeId: number | null;
+  try {
+    employeeId = parseEmployeeIdFilter(req.query.employeeId);
+  } catch (error) {
+    res.status(400).json({
+      message: error instanceof Error ? error.message : "El empleado consultado no es válido.",
+    });
     return;
   }
 
