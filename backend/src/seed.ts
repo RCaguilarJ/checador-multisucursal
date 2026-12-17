@@ -2,6 +2,7 @@ import dotenv from "dotenv";
 import { createRequire } from "node:module";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getDbPool } from "./config/database.js";
+import { hashKioskPinLookup } from "./modules/auth/auth.service.js";
 
 if (process.env.NODE_ENV !== "production") {
   dotenv.config();
@@ -106,6 +107,7 @@ async function upsertUser(params: {
   const db = getDbPool();
   const passwordHash = await bcrypt.hash(params.passwordPlain, 10);
   const pinHash = params.pinPlain ? await bcrypt.hash(params.pinPlain, 10) : null;
+  const pinLookupHash = params.pinPlain ? hashKioskPinLookup(params.pinPlain) : null;
 
   const [rows] = await db.query<RowDataPacket[]>(
     "SELECT id FROM users WHERE employee_code = ? LIMIT 1",
@@ -116,7 +118,7 @@ async function upsertUser(params: {
     const userId = Number(rows[0]!.id);
     await db.query(
       `UPDATE users
-       SET branch_id = ?, full_name = ?, email = ?, password_hash = ?, pin_hash = ?, role = ?, is_active = TRUE
+       SET branch_id = ?, full_name = ?, email = ?, password_hash = ?, pin_hash = ?, pin_lookup_hash = ?, role = ?, is_active = TRUE
        WHERE id = ?`,
       [
         params.branchId,
@@ -124,6 +126,7 @@ async function upsertUser(params: {
         params.email,
         passwordHash,
         pinHash,
+        pinLookupHash,
         params.role,
         userId,
       ]
@@ -133,8 +136,8 @@ async function upsertUser(params: {
 
   const [result] = await db.query<ResultSetHeader>(
     `INSERT INTO users
-      (branch_id, employee_code, full_name, email, password_hash, pin_hash, role, privacy_notice_accepted_at, privacy_notice_version, is_active)
-     VALUES (?, ?, ?, ?, ?, ?, ?, NOW(), 'v1.0-2027', TRUE)`,
+      (branch_id, employee_code, full_name, email, password_hash, pin_hash, pin_lookup_hash, role, privacy_notice_accepted_at, privacy_notice_version, is_active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, NOW(), 'v1.0-2027', TRUE)`,
     [
       params.branchId,
       params.employeeCode,
@@ -142,6 +145,7 @@ async function upsertUser(params: {
       params.email,
       passwordHash,
       pinHash,
+      pinLookupHash,
       params.role,
     ]
   );

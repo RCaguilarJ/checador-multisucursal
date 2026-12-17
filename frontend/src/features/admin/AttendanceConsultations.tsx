@@ -97,6 +97,8 @@ export function AttendanceConsultations({ apiUrl }: { apiUrl: string }) {
   const [historyError, setHistoryError] = useState("");
   const [employeesLoading, setEmployeesLoading] = useState(true);
   const [employeesError, setEmployeesError] = useState("");
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
 
   useEffect(() => {
     const controller = new AbortController();
@@ -205,15 +207,54 @@ export function AttendanceConsultations({ apiUrl }: { apiUrl: string }) {
   const weekEnd = addDays(weekStart, 6);
   const historyPageCount = Math.max(1, Math.ceil(historyTotal / 100));
 
+  async function exportCsv() {
+    setExporting(true);
+    setExportError("");
+    try {
+      const query = new URLSearchParams({
+        view: view === "weekly" ? "weekly" : "history",
+        ...(view === "weekly" ? { weekStart, employeeId: selectedEmployeeId } : { employeeId: selectedEmployeeId }),
+      });
+      const response = await fetch(apiEndpoint(`/api/v1/attendance/consultations/export?${query}`), {
+        headers: { Authorization: `Bearer ${readToken()}` },
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        throw new Error(data.message || "No se pudo exportar la consulta.");
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = view === "weekly" ? `asistencia-${weekStart}.csv` : `historial-empleado-${selectedEmployeeId}.csv`;
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (error) {
+      setExportError(error instanceof Error ? error.message : "No se pudo exportar la consulta.");
+    } finally {
+      setExporting(false);
+    }
+  }
+
   return (
-    <section className="space-y-5">
+    <section className="attendance-consultations space-y-5">
       <header>
         <h2 className="text-xl font-bold text-white">Consultas de asistencia</h2>
         <p className="mt-1 text-sm text-slate-400">Revisa los días, horarios y duración de cada fichaje.</p>
+        <div className="no-print mt-3 flex flex-wrap gap-2">
+          <button type="button" disabled={exporting || (view === "in-progress" && selectedEmployeeId === "all")} onClick={() => void exportCsv()} className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200 disabled:opacity-40">
+            {exporting ? "Preparando CSV…" : "Exportar CSV"}
+          </button>
+          <button type="button" onClick={() => window.print()} className="rounded-lg border border-slate-700 px-3 py-2 text-sm text-slate-200">
+            Imprimir / Guardar PDF
+          </button>
+        </div>
+        {exportError && <p role="alert" className="no-print mt-2 text-sm text-rose-300">{exportError}</p>}
       </header>
 
-      {employeesError && <p role="alert" className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">{employeesError}</p>}
-      <div className="flex flex-wrap gap-2" role="tablist" aria-label="Tipo de consulta">
+      {employeesError && <p role="alert" className="no-print rounded-lg border border-rose-500/30 bg-rose-500/10 p-3 text-sm text-rose-300">{employeesError}</p>}
+      <div className="no-print flex flex-wrap gap-2" role="tablist" aria-label="Tipo de consulta">
         <button
           type="button"
           role="tab"
@@ -235,7 +276,7 @@ export function AttendanceConsultations({ apiUrl }: { apiUrl: string }) {
       </div>
 
       <section className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900 p-5">
-        <div className="flex flex-wrap items-end justify-between gap-3">
+        <div className="no-print flex flex-wrap items-end justify-between gap-3">
           <label className="flex min-w-56 flex-col gap-1 text-xs text-slate-400">
             Empleado
             <select
@@ -364,7 +405,7 @@ export function AttendanceConsultations({ apiUrl }: { apiUrl: string }) {
               emptyMessage="Este empleado todavía no tiene fichajes."
               showEmployee={false}
             />
-            <div className="flex items-center justify-between gap-3 text-sm text-slate-300">
+            <div className="no-print flex items-center justify-between gap-3 text-sm text-slate-300">
               <button
                 type="button"
                 disabled={historyLoading || historyPage <= 1}

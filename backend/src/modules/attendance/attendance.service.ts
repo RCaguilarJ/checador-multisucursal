@@ -3,7 +3,7 @@ import path from "node:path";
 import { createHash, createHmac } from "node:crypto";
 import type { ResultSetHeader, RowDataPacket } from "mysql2";
 import { getDbPool } from "../../config/database.js";
-import { getIntegrityHmacSecret } from "../../config/environment.js";
+import { getAttendanceUploadsDirectory, getIntegrityHmacSecret } from "../../config/environment.js";
 import { CURRENT_PRIVACY_NOTICE_VERSION } from "../auth/auth.service.js";
 import {
   formatDateInTimeZone,
@@ -23,7 +23,7 @@ export type CheckInInput = {
   originalFileName?: string;
 };
 
-export type CheckOutInput = Pick<CheckInInput, "userId" | "latitude" | "longitude">;
+export type CheckOutInput = Pick<CheckInInput, "userId" | "latitude" | "longitude" | "photoBuffer" | "deviceInfo">;
 
 export type CheckInResult = {
   attendanceLogId: number;
@@ -40,6 +40,7 @@ export type CheckInResult = {
 export type AttendanceRecord = {
   id: number;
   employeeId: number;
+  branchId: number;
   workDate: string;
   employeeName: string;
   employeeCode: string;
@@ -55,11 +56,14 @@ export type AttendanceRecord = {
   scheduledEndTime: string | null;
   overtimeMinutes: number | null;
   integrityHash: string;
-  hasPhoto: boolean;
+  hasCheckInPhoto: boolean;
+  hasCheckOutPhoto: boolean;
 };
 
 export type ScheduledShiftRecord = {
   employeeId: number;
+  branchId: number;
+  shiftName: string;
   workDate: string;
   employeeName: string;
   employeeCode: string;
@@ -79,10 +83,11 @@ export class AttendanceValidationError extends Error {
 
 const attendanceRecordSelect = `SELECT al.id,
        u.id AS employee_id,
+       al.branch_id,
        DATE_FORMAT(al.work_date, '%Y-%m-%d') AS work_date,
-       u.full_name AS employee_name,
-       u.employee_code,
-       u.email,
+       COALESCE(al.employee_name_snapshot, u.full_name) AS employee_name,
+       COALESCE(al.employee_code_snapshot, u.employee_code) AS employee_code,
+       COALESCE(al.employee_email_snapshot, u.email, '') AS email,
        b.name AS branch_name,
        DATE_FORMAT(al.check_in_at, '%H:%i:%s') AS check_in_time,
        DATE_FORMAT(al.check_out_at, '%H:%i:%s') AS check_out_time,
@@ -99,7 +104,8 @@ const attendanceRecordSelect = `SELECT al.id,
          ELSE GREATEST(TIMESTAMPDIFF(MINUTE, COALESCE(al.scheduled_end_snapshot, es.scheduled_end), al.check_out_at), 0)
        END AS overtime_minutes,
        al.integrity_hash,
-       al.check_in_photo_key`;
+       al.check_in_photo_key,
+       al.check_out_photo_key`;
 
 const attendanceRecordJoins = `FROM attendance_logs al
      INNER JOIN users u ON u.id = al.user_id
@@ -110,6 +116,7 @@ function mapAttendanceRecord(row: RowDataPacket): AttendanceRecord {
   return {
     id: Number(row.id),
     employeeId: Number(row.employee_id),
+    branchId: Number(row.branch_id),
     workDate: String(row.work_date),
     employeeName: String(row.employee_name),
     employeeCode: String(row.employee_code),
@@ -125,17 +132,20 @@ function mapAttendanceRecord(row: RowDataPacket): AttendanceRecord {
     scheduledEndTime: row.scheduled_end_time === null ? null : String(row.scheduled_end_time),
     overtimeMinutes: row.overtime_minutes === null ? null : Number(row.overtime_minutes),
     integrityHash: String(row.integrity_hash),
-    hasPhoto: typeof row.check_in_photo_key === "string" && row.check_in_photo_key.length > 0,
+    hasCheckInPhoto: typeof row.check_in_photo_key === "string" && row.check_in_photo_key.length > 0,
+    hasCheckOutPhoto: typeof row.check_out_photo_key === "string" && row.check_out_photo_key.length > 0,
   };
 }
 
-export async function listAttendanceRecords(workDate: string): Promise<AttendanceRecord[]> {
+export async function listAttendanceRecords(workDate: string, branchId?: number): Promise<AttendanceRecord[]> {
+  const branchFilter = branchId === undefined ? "" : " AND al.branch_id = ?";
+  const parameters = branchId === undefined ? [workDate] : [workDate, branchId];
   const [rows] = await getDbPool().query<RowDataPacket[]>(
     `${attendanceRecordSelect}
      ${attendanceRecordJoins}
-     WHERE al.work_date = ? AND u.role = 'EMPLOYEE'
+     WHERE al.work_date = ? AND u.role = 'EMPLOYEE'${branchFilter}
      ORDER BY al.check_in_at DESC, al.id DESC`,
-    [workDate]
+    parameters
   );
   return rows.map(mapAttendanceRecord);
 }
@@ -171,13 +181,16 @@ export async function listWeeklyScheduledShifts(
     ? [weekEndDate, weekStart]
     : [weekEndDate, weekStart, employeeId];
   const [rows] = await getDbPool().query<RowDataPacket[]>(
-    `SELECT ews.user_id,
+    `SELECT ews.id,
+            ews.user_id,
+            ews.branch_id,
             u.full_name AS employee_name,
             u.employee_code,
             u.email,
             b.name AS branch_name,
             b.timezone,
             ews.day_of_week,
+            ews.shift_name,
             DATE_FORMAT(ews.scheduled_start, '%H:%i') AS scheduled_start,
             DATE_FORMAT(ews.scheduled_end, '%H:%i') AS scheduled_end,
             DATE_FORMAT(ews.valid_from, '%Y-%m-%d') AS valid_from,
@@ -192,8 +205,10 @@ export async function listWeeklyScheduledShifts(
     parameters
   );
 
-  const recordedWorkdays = new Set(
-    attendanceRecords.map((record) => `${record.employeeId}:${record.workDate}`)
+  const recordedShifts = new Set(
+    attendanceRecords
+      .filter((record) => record.scheduledStartTime)
+      .map((record) => `${record.employeeId}:${record.branchId}:${record.workDate}:${record.scheduledStartTime}`)
   );
   const now = new Date();
   const scheduledShifts: ScheduledShiftRecord[] = [];
@@ -213,7 +228,7 @@ export async function listWeeklyScheduledShifts(
         dayOfWeek !== Number(row.day_of_week)
         || workDate < validFrom
         || (validTo !== null && workDate > validTo)
-        || recordedWorkdays.has(`${employeeIdForRow}:${workDate}`)
+        || recordedShifts.has(`${employeeIdForRow}:${Number(row.branch_id)}:${workDate}:${String(row.scheduled_start)}`)
       ) {
         continue;
       }
@@ -235,6 +250,8 @@ export async function listWeeklyScheduledShifts(
           : "UPCOMING";
       scheduledShifts.push({
         employeeId: employeeIdForRow,
+        branchId: Number(row.branch_id),
+        shiftName: String(row.shift_name),
         workDate,
         employeeName: String(row.employee_name),
         employeeCode: String(row.employee_code),
@@ -279,9 +296,240 @@ export async function listEmployeeAttendanceHistory(
   };
 }
 
-export async function resolveAttendancePhotoPath(attendanceLogId: number): Promise<string | null> {
+export type AttendanceCorrectionInput = {
+  checkInAt?: string;
+  checkOutAt?: string | null;
+  reason: string;
+};
+
+function parseLocalDateTime(value: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) {
+    throw new AttendanceValidationError("La fecha y hora deben tener un formato válido.");
+  }
+  const parsed = new Date(`${value}:00Z`);
+  if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 16) !== value) {
+    throw new AttendanceValidationError("La fecha y hora no existen en el calendario.");
+  }
+  return value.replace("T", " ") + ":00";
+}
+
+function formatDatabaseDateTime(value: Date | string): string {
+  return value instanceof Date
+    ? value.toISOString().slice(0, 19).replace("T", " ")
+    : String(value).slice(0, 19);
+}
+
+export async function correctAttendanceLog(
+  attendanceLogId: number,
+  actorUserId: number,
+  input: AttendanceCorrectionInput
+): Promise<void> {
+  const reason = input.reason.trim();
+  if (reason.length < 8 || reason.length > 1000) {
+    throw new AttendanceValidationError("Escribe un motivo de corrección de entre 8 y 1000 caracteres.");
+  }
+  if (input.checkInAt === undefined && input.checkOutAt === undefined) {
+    throw new AttendanceValidationError("Indica qué hora necesitas corregir.");
+  }
+
+  const db = getDbPool();
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [rows] = await connection.query<RowDataPacket[]>(
+      `SELECT check_in_at, check_out_at
+       FROM attendance_logs
+       WHERE id = ?
+       FOR UPDATE`,
+      [attendanceLogId]
+    );
+    if (!rows[0]) throw new AttendanceValidationError("El registro de asistencia no existe.");
+
+    const before = {
+      checkInAt: formatDatabaseDateTime(rows[0].check_in_at),
+      checkOutAt: rows[0].check_out_at === null ? null : formatDatabaseDateTime(rows[0].check_out_at),
+    };
+    const after = {
+      checkInAt: input.checkInAt === undefined ? before.checkInAt : parseLocalDateTime(input.checkInAt),
+      checkOutAt: input.checkOutAt === undefined
+        ? before.checkOutAt
+        : input.checkOutAt === null || input.checkOutAt === ""
+          ? null
+          : parseLocalDateTime(input.checkOutAt),
+    };
+    if (after.checkOutAt !== null && after.checkOutAt <= after.checkInAt) {
+      throw new AttendanceValidationError("La hora de salida debe ser posterior a la hora de entrada.");
+    }
+
+    const [previousRows] = await connection.query<RowDataPacket[]>(
+      `SELECT audit_hash
+       FROM attendance_audit_logs
+       WHERE attendance_log_id = ?
+       ORDER BY id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [attendanceLogId]
+    );
+    const previousHash = previousRows[0] ? String(previousRows[0].audit_hash) : "GENESIS_AUDIT";
+    const auditPayload = {
+      attendanceLogId,
+      actorUserId,
+      reason,
+      before,
+      after,
+      previousHash,
+    };
+    const auditHash = createHmac("sha256", getIntegrityHmacSecret())
+      .update(JSON.stringify(auditPayload))
+      .digest("hex");
+
+    await connection.execute(
+      `UPDATE attendance_logs
+       SET check_in_at = ?, check_out_at = ?, status = ?
+       WHERE id = ?`,
+      [after.checkInAt, after.checkOutAt, after.checkOutAt === null ? "OPEN" : "CLOSED", attendanceLogId]
+    );
+    await connection.execute(
+      `INSERT INTO attendance_audit_logs
+        (attendance_log_id, actor_user_id, reason, before_values, after_values, previous_hash, audit_hash)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      [
+        attendanceLogId,
+        actorUserId,
+        reason,
+        JSON.stringify(before),
+        JSON.stringify(after),
+        previousHash,
+        auditHash,
+      ]
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+export async function listAttendanceAuditHistory(attendanceLogId: number): Promise<Array<{
+  actorName: string;
+  reason: string;
+  before: unknown;
+  after: unknown;
+  previousHash: string;
+  auditHash: string;
+  createdAt: string;
+}>> {
   const [rows] = await getDbPool().query<RowDataPacket[]>(
-    `SELECT check_in_photo_key
+    `SELECT u.full_name AS actor_name, aal.reason, aal.before_values, aal.after_values,
+            aal.previous_hash, aal.audit_hash,
+            DATE_FORMAT(aal.created_at, '%Y-%m-%d %H:%i:%s') AS created_at
+     FROM attendance_audit_logs aal
+     INNER JOIN users u ON u.id = aal.actor_user_id
+     WHERE aal.attendance_log_id = ?
+     ORDER BY aal.id DESC
+     LIMIT 100`,
+    [attendanceLogId]
+  );
+  return rows.map((row) => ({
+    actorName: String(row.actor_name),
+    reason: String(row.reason),
+    before: typeof row.before_values === "string" ? JSON.parse(row.before_values) : row.before_values,
+    after: typeof row.after_values === "string" ? JSON.parse(row.after_values) : row.after_values,
+    previousHash: String(row.previous_hash),
+    auditHash: String(row.audit_hash),
+    createdAt: String(row.created_at),
+  }));
+}
+
+export async function listEligibleBranches(userId: number): Promise<Array<{
+  id: number;
+  name: string;
+  latitude: number;
+  longitude: number;
+  geofenceRadiusMeters: number;
+}>> {
+  const [rows] = await getDbPool().query<RowDataPacket[]>(
+    `SELECT b.id, b.name, b.latitude, b.longitude,
+            b.geofence_radius_meters, b.timezone, ews.day_of_week,
+            DATE_FORMAT(ews.valid_from, '%Y-%m-%d') AS valid_from,
+            DATE_FORMAT(ews.valid_to, '%Y-%m-%d') AS valid_to
+     FROM employee_weekly_schedules ews
+     INNER JOIN branches b ON b.id = ews.branch_id
+     WHERE ews.user_id = ? AND b.is_active = TRUE
+     ORDER BY b.name`,
+    [userId]
+  );
+  const now = new Date();
+  const eligible = new Map<number, {
+    id: number;
+    name: string;
+    latitude: number;
+    longitude: number;
+    geofenceRadiusMeters: number;
+  }>();
+  for (const row of rows) {
+    const localDate = formatDateInTimeZone(now, String(row.timezone));
+    const dayOfWeek = ((new Date(`${localDate}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
+    if (
+      Number(row.day_of_week) !== dayOfWeek
+      || localDate < String(row.valid_from)
+      || (row.valid_to !== null && localDate > String(row.valid_to))
+    ) continue;
+    eligible.set(Number(row.id), {
+      id: Number(row.id),
+      name: String(row.name),
+      latitude: Number(row.latitude),
+      longitude: Number(row.longitude),
+      geofenceRadiusMeters: Number(row.geofence_radius_meters),
+    });
+  }
+  const [dailyRows] = await getDbPool().query<RowDataPacket[]>(
+    `SELECT DISTINCT b.id, b.name, b.latitude, b.longitude,
+            b.geofence_radius_meters, b.timezone,
+            DATE_FORMAT(es.work_date, '%Y-%m-%d') AS work_date
+     FROM employee_schedules es
+     INNER JOIN branches b ON b.id = es.branch_id
+     WHERE es.user_id = ? AND es.is_day_off = FALSE AND b.is_active = TRUE`,
+    [userId]
+  );
+  for (const row of dailyRows) {
+    if (formatDateInTimeZone(now, String(row.timezone)) !== String(row.work_date)) continue;
+    eligible.set(Number(row.id), {
+      id: Number(row.id),
+      name: String(row.name),
+      latitude: Number(row.latitude),
+      longitude: Number(row.longitude),
+      geofenceRadiusMeters: Number(row.geofence_radius_meters),
+    });
+  }
+  const [openRows] = await getDbPool().query<RowDataPacket[]>(
+    `SELECT DISTINCT b.id, b.name, b.latitude, b.longitude, b.geofence_radius_meters
+     FROM attendance_logs al
+     INNER JOIN branches b ON b.id = al.branch_id
+     WHERE al.user_id = ? AND al.check_out_at IS NULL`,
+    [userId]
+  );
+  for (const row of openRows) {
+    eligible.set(Number(row.id), {
+      id: Number(row.id),
+      name: String(row.name),
+      latitude: Number(row.latitude),
+      longitude: Number(row.longitude),
+      geofenceRadiusMeters: Number(row.geofence_radius_meters),
+    });
+  }
+  return [...eligible.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+export async function resolveAttendancePhotoPath(
+  attendanceLogId: number,
+  photoType: "check-in" | "check-out" = "check-in"
+): Promise<string | null> {
+  const photoColumn = photoType === "check-in" ? "check_in_photo_key" : "check_out_photo_key";
+  const [rows] = await getDbPool().query<RowDataPacket[]>(
+    `SELECT ${photoColumn} AS photo_key
      FROM attendance_logs
      WHERE id = ?
      LIMIT 1`,
@@ -291,13 +539,13 @@ export async function resolveAttendancePhotoPath(attendanceLogId: number): Promi
     return null;
   }
 
-  const photoKey = rows[0]!.check_in_photo_key;
+  const photoKey = rows[0]!.photo_key;
   if (typeof photoKey !== "string") return null;
   if (!/^attendance\/\d{4}-\d{2}-\d{2}\/[A-Za-z0-9_.-]+$/.test(photoKey)) {
     throw new Error("La ruta de la fotografía guardada no es válida.");
   }
 
-  const uploadsDirectory = path.resolve(process.cwd(), "uploads");
+  const uploadsDirectory = getAttendanceUploadsDirectory();
   const photoPath = path.resolve(uploadsDirectory, ...photoKey.split("/"));
   if (!photoPath.startsWith(`${uploadsDirectory}${path.sep}`)) {
     throw new Error("La ruta de la fotografía guardada no es válida.");
@@ -340,6 +588,9 @@ function generateIntegrityHash(payload: {
   checkInLat: number;
   checkInLng: number;
   checkInPhotoSha256: string;
+  employeeName: string;
+  employeeCode: string;
+  employeeEmail: string;
   scheduledStart: string | null;
   scheduledEnd: string | null;
   previousIntegrityHash: string;
@@ -353,12 +604,20 @@ function generateIntegrityHash(payload: {
 
 async function resolveEmployee(
   input: Pick<CheckInInput, "userId">
-): Promise<{ id: number; fullName: string; privacyAccepted: boolean; role: string; branchId: number | null }> {
+): Promise<{
+  id: number;
+  employeeCode: string;
+  fullName: string;
+  email: string;
+  privacyAccepted: boolean;
+  role: string;
+  branchId: number | null;
+}> {
   const db = getDbPool();
 
   if (input.userId > 0) {
     const [rows] = await db.query<RowDataPacket[]>(
-      `SELECT id, full_name, privacy_notice_accepted_at, privacy_notice_version, role, branch_id
+      `SELECT id, employee_code, full_name, email, privacy_notice_accepted_at, privacy_notice_version, role, branch_id
        FROM users
        WHERE id = ? AND is_active = TRUE
        LIMIT 1`,
@@ -370,7 +629,9 @@ async function resolveEmployee(
     const user = rows[0]!;
     return {
       id: Number(user.id),
+      employeeCode: String(user.employee_code),
       fullName: String(user.full_name),
+      email: String(user.email ?? ""),
       privacyAccepted: Boolean(user.privacy_notice_accepted_at)
         && user.privacy_notice_version === CURRENT_PRIVACY_NOTICE_VERSION,
       role: String(user.role),
@@ -430,19 +691,15 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
     );
   }
 
-  if (employee.role === "EMPLOYEE" && employee.branchId !== branch.id) {
-    throw new Error("Solo puedes registrar la asistencia en tu centro de trabajo asignado.");
-  }
-
   const workDate = formatDateInTimeZone(nowServer, branch.timezone);
   const checkInSql = formatDateTimeInTimeZone(nowServer, branch.timezone);
 
   // Evita doble registro de entrada pendiente el mismo día
   const [openRows] = await db.query<RowDataPacket[]>(
     `SELECT id FROM attendance_logs
-     WHERE user_id = ? AND work_date = ? AND check_out_at IS NULL
+     WHERE user_id = ? AND check_out_at IS NULL
      LIMIT 1`,
-    [employee.id, workDate]
+    [employee.id]
   );
   if (openRows.length > 0) {
     throw new Error("Ya existe una entrada abierta hoy sin registrar salida.");
@@ -454,6 +711,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
      FROM employee_schedules es
      LEFT JOIN shift_templates st ON es.shift_template_id = st.id
      WHERE es.user_id = ? AND es.branch_id = ? AND es.work_date = ? AND es.is_day_off = FALSE
+     ORDER BY es.scheduled_start
      LIMIT 1`,
     [employee.id, branch.id, workDate]
   );
@@ -481,7 +739,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
       (nowServer.getTime() - scheduledStartDate.getTime()) / 60_000
     );
     if (diffMinutes > graceMinutes) {
-      lateMinutes = diffMinutes;
+      lateMinutes = diffMinutes - graceMinutes;
     }
   } else {
     const dayOfWeek = ((new Date(`${workDate}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
@@ -490,99 +748,137 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
        FROM employee_weekly_schedules
        WHERE user_id = ? AND branch_id = ? AND day_of_week = ?
          AND valid_from <= ? AND (valid_to IS NULL OR valid_to >= ?)
-       ORDER BY valid_from DESC, id DESC
-       LIMIT 1`,
+       ORDER BY scheduled_start, valid_from DESC, id DESC`,
       [employee.id, branch.id, dayOfWeek, workDate, workDate]
     );
     if (weeklyScheduleRows.length > 0) {
-      const schedule = weeklyScheduleRows[0]!;
-      const startTime = String(schedule.scheduled_start);
-      const endTime = String(schedule.scheduled_end);
-      const scheduledStartFields = new Date(`${workDate}T${startTime}Z`);
-      const scheduledEndWorkDate = endTime <= startTime
-        ? (() => {
-            const date = new Date(`${workDate}T00:00:00Z`);
-            date.setUTCDate(date.getUTCDate() + 1);
-            return date.toISOString().slice(0, 10);
-          })()
-        : workDate;
-      const scheduledEndFields = new Date(`${scheduledEndWorkDate}T${endTime}Z`);
-      if (Number.isNaN(scheduledStartFields.getTime()) || Number.isNaN(scheduledEndFields.getTime())) {
-        throw new Error("El horario semanal guardado no es válido.");
-      }
-      const scheduledStartDate = interpretUtcFieldsInTimeZone(scheduledStartFields, branch.timezone);
-      const scheduledEndDate = interpretUtcFieldsInTimeZone(scheduledEndFields, branch.timezone);
+      const candidates = weeklyScheduleRows.map((schedule) => {
+        const startTime = String(schedule.scheduled_start);
+        const endTime = String(schedule.scheduled_end);
+        const scheduledStartFields = new Date(`${workDate}T${startTime}Z`);
+        const scheduledEndWorkDate = endTime <= startTime
+          ? (() => {
+              const date = new Date(`${workDate}T00:00:00Z`);
+              date.setUTCDate(date.getUTCDate() + 1);
+              return date.toISOString().slice(0, 10);
+            })()
+          : workDate;
+        const scheduledEndFields = new Date(`${scheduledEndWorkDate}T${endTime}Z`);
+        if (Number.isNaN(scheduledStartFields.getTime()) || Number.isNaN(scheduledEndFields.getTime())) {
+          throw new Error("El horario semanal guardado no es válido.");
+        }
+        const scheduledStartDate = interpretUtcFieldsInTimeZone(scheduledStartFields, branch.timezone);
+        const scheduledEndDate = interpretUtcFieldsInTimeZone(scheduledEndFields, branch.timezone);
+        return {
+          schedule,
+          scheduledStartDate,
+          scheduledEndDate,
+          distanceFromStart: Math.abs(nowServer.getTime() - scheduledStartDate.getTime()),
+        };
+      });
+      const scheduleCandidate = candidates
+        .filter((candidate) => nowServer.getTime() <= candidate.scheduledEndDate.getTime())
+        .sort((a, b) => a.distanceFromStart - b.distanceFromStart)[0]
+        ?? candidates.sort((a, b) => a.distanceFromStart - b.distanceFromStart)[0]!;
+      const schedule = scheduleCandidate.schedule;
+      const scheduledStartDate = scheduleCandidate.scheduledStartDate;
+      const scheduledEndDate = scheduleCandidate.scheduledEndDate;
       scheduledStartSnapshot = formatDateTimeInTimeZone(scheduledStartDate, branch.timezone);
       scheduledEndSnapshot = formatDateTimeInTimeZone(scheduledEndDate, branch.timezone);
       const diffMinutes = Math.floor(
         (nowServer.getTime() - scheduledStartDate.getTime()) / 60_000
       );
       if (diffMinutes > Number(schedule.grace_period_minutes ?? 10)) {
-        lateMinutes = diffMinutes;
+        lateMinutes = diffMinutes - Number(schedule.grace_period_minutes ?? 10);
       }
     }
   }
 
-  // Guardar selfie en almacenamiento local temporal (o R2/S3 en producción) y calcular SHA-256
+  if (employee.role === "EMPLOYEE" && scheduledStartSnapshot === null) {
+    throw new AttendanceValidationError("No tienes un turno programado hoy en esta sucursal.");
+  }
+
+  // Store the evidence file outside the public web root.
   const photoSha256 = sha256Buffer(input.photoBuffer);
-  const uploadsDir = path.resolve(process.cwd(), "uploads", "attendance", workDate);
+  const uploadsDir = path.resolve(getAttendanceUploadsDirectory(), "attendance", workDate);
   await fs.mkdir(uploadsDir, { recursive: true });
   const photoFileName = `u${employee.id}_${Date.now()}_${photoSha256.slice(0, 8)}.jpg`;
   const photoKey = `attendance/${workDate}/${photoFileName}`;
   const diskPath = path.join(uploadsDir, photoFileName);
   await fs.writeFile(diskPath, input.photoBuffer);
 
-  // Hash previo para cadena de integridad
-  const [prevRows] = await db.query<RowDataPacket[]>(
-    "SELECT integrity_hash FROM attendance_logs ORDER BY id DESC LIMIT 1"
-  );
-  const previousIntegrityHash = prevRows.length > 0
-    ? String(prevRows[0]!.integrity_hash)
-    : "GENESIS_BLOCK_2027";
-
-  const integrityHash = generateIntegrityHash({
-    userId: employee.id,
-    branchId: branch.id,
-    workDate,
-    checkInIso: nowServer.toISOString(),
-    checkInLat: input.latitude,
-    checkInLng: input.longitude,
-    checkInPhotoSha256: photoSha256,
-    scheduledStart: scheduledStartSnapshot,
-    scheduledEnd: scheduledEndSnapshot,
-    previousIntegrityHash,
-    serverSecret: getIntegrityHmacSecret(),
-  });
-
-  const [insertRes] = await db.query<ResultSetHeader>(
-    `INSERT INTO attendance_logs
-      (user_id, branch_id, schedule_id, work_date,
-       check_in_at, check_in_lat, check_in_lng, check_in_distance_meters, check_in_is_within_geofence,
-       check_in_photo_key, check_in_photo_sha256, check_in_device_info,
-       late_minutes, scheduled_start_snapshot, scheduled_end_snapshot, integrity_hash, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
-    [
-      employee.id,
-      branch.id,
-      scheduleId,
+  const connection = await db.getConnection();
+  let attendanceLogId: number;
+  let integrityHash: string;
+  try {
+    await connection.beginTransaction();
+    const [chainRows] = await connection.query<RowDataPacket[]>(
+      "SELECT last_hash FROM attendance_integrity_chain WHERE id = 1 FOR UPDATE"
+    );
+    if (!chainRows[0]) throw new Error("No existe el estado inicial de la cadena de integridad.");
+    const previousIntegrityHash = String(chainRows[0].last_hash);
+    integrityHash = generateIntegrityHash({
+      userId: employee.id,
+      branchId: branch.id,
       workDate,
-      checkInSql,
-      input.latitude,
-      input.longitude,
-      distanceMeters,
-      withinGeofence ? 1 : 0,
-      photoKey,
-      photoSha256,
-      input.deviceInfo ?? null,
-      lateMinutes,
-      scheduledStartSnapshot,
-      scheduledEndSnapshot,
-      integrityHash,
-    ]
-  );
+      checkInIso: nowServer.toISOString(),
+      checkInLat: input.latitude,
+      checkInLng: input.longitude,
+      checkInPhotoSha256: photoSha256,
+      employeeName: employee.fullName,
+      employeeCode: employee.employeeCode,
+      employeeEmail: employee.email,
+      scheduledStart: scheduledStartSnapshot,
+      scheduledEnd: scheduledEndSnapshot,
+      previousIntegrityHash,
+      serverSecret: getIntegrityHmacSecret(),
+    });
+
+    const [insertRes] = await connection.execute<ResultSetHeader>(
+      `INSERT INTO attendance_logs
+        (user_id, employee_name_snapshot, employee_code_snapshot, employee_email_snapshot,
+         branch_id, schedule_id, work_date,
+         check_in_at, check_in_lat, check_in_lng, check_in_distance_meters, check_in_is_within_geofence,
+         check_in_photo_key, check_in_photo_sha256, check_in_device_info,
+         late_minutes, scheduled_start_snapshot, scheduled_end_snapshot, integrity_hash, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
+      [
+        employee.id,
+        employee.fullName,
+        employee.employeeCode,
+        employee.email,
+        branch.id,
+        scheduleId,
+        workDate,
+        checkInSql,
+        input.latitude,
+        input.longitude,
+        distanceMeters,
+        withinGeofence ? 1 : 0,
+        photoKey,
+        photoSha256,
+        input.deviceInfo ?? null,
+        lateMinutes,
+        scheduledStartSnapshot,
+        scheduledEndSnapshot,
+        integrityHash,
+      ]
+    );
+    attendanceLogId = insertRes.insertId;
+    await connection.execute(
+      "UPDATE attendance_integrity_chain SET last_hash = ? WHERE id = 1",
+      [integrityHash]
+    );
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
 
   return {
-    attendanceLogId: insertRes.insertId,
+    attendanceLogId,
     employeeName: employee.fullName,
     branchName: branch.name,
     serverTime: checkInSql,
@@ -625,10 +921,6 @@ export async function processCheckOut(
 
   const attendance = openRows[0]!;
   const branchId = Number(attendance.branch_id);
-  if (employee.role === "EMPLOYEE" && employee.branchId !== branchId) {
-    throw new Error("Solo puedes registrar la salida en tu centro de trabajo asignado.");
-  }
-
   const [branchRows] = await db.query<RowDataPacket[]>(
     `SELECT id, name, latitude, longitude, geofence_radius_meters, timezone
      FROM branches
@@ -664,11 +956,30 @@ export async function processCheckOut(
     ? attendance.work_date.toISOString().slice(0, 10)
     : String(attendance.work_date).slice(0, 10);
   const checkOutSql = formatDateTimeInTimeZone(new Date(), branch.timezone);
+  const photoSha256 = sha256Buffer(input.photoBuffer);
+  const uploadsDir = path.resolve(getAttendanceUploadsDirectory(), "attendance", workDate);
+  await fs.mkdir(uploadsDir, { recursive: true });
+  const photoFileName = `u${employee.id}_${Date.now()}_out_${photoSha256.slice(0, 8)}.jpg`;
+  const photoKey = `attendance/${workDate}/${photoFileName}`;
+  await fs.writeFile(path.join(uploadsDir, photoFileName), input.photoBuffer);
   const [updateResult] = await db.query<ResultSetHeader>(
     `UPDATE attendance_logs
-     SET check_out_at = ?, status = 'CLOSED'
+     SET check_out_at = ?, status = 'CLOSED',
+         check_out_lat = ?, check_out_lng = ?, check_out_distance_meters = ?,
+         check_out_is_within_geofence = ?, check_out_photo_key = ?,
+         check_out_photo_sha256 = ?, check_out_device_info = ?
      WHERE id = ? AND check_out_at IS NULL`,
-    [checkOutSql, Number(attendance.id)]
+    [
+      checkOutSql,
+      input.latitude,
+      input.longitude,
+      distanceMeters,
+      withinGeofence ? 1 : 0,
+      photoKey,
+      photoSha256,
+      input.deviceInfo ?? null,
+      Number(attendance.id),
+    ]
   );
   if (updateResult.affectedRows !== 1) {
     throw new Error("La entrada ya fue cerrada; actualiza la pantalla antes de volver a intentarlo.");

@@ -17,7 +17,7 @@ El build de la raíz compila el backend y el frontend. Express sirve `frontend/d
 
 Asigna `https://good-skyblue-crab-94.hostingersite.com/` a esta aplicación Node.js. El frontend y la API quedan en el mismo origen.
 
-Antes de desplegar esta versión, ejecuta una vez `database/migrations/20261216_employee_weekly_schedules.sql` desde phpMyAdmin con `checador_multisucursal` seleccionada. La migración agrega el horario semanal de empleados y conserva el horario previsto en los nuevos fichajes.
+Para una base ya existente, respáldala. Si todavía no aplicaste la migración de horarios anterior, ejecuta `database/migrations/20261216_employee_weekly_schedules.sql` primero; después ejecuta una sola vez `database/migrations/20261217_attendance_evidence_and_audit.sql`. Si ya existe `employee_weekly_schedules` y las columnas `scheduled_*_snapshot`, ejecuta únicamente la 20261217. Antes, revisa que no existan varios registros abiertos por empleado (consulta en README). La segunda migración habilita varios turnos por día/sucursal, evidencia de salida, PIN seguro de kiosco y auditoría de correcciones. Para una base nueva, importa `database/schema.sql` y no vuelvas a ejecutar migraciones sobre ese esquema ya actualizado.
 
 ## Variables de entorno
 
@@ -35,9 +35,14 @@ DB_PORT=<puerto de MySQL>
 DB_USER=<usuario de MySQL>
 DB_PASSWORD=<contraseña de MySQL>
 DB_NAME=checador_multisucursal
+ATTENDANCE_UPLOADS_DIR=<ruta absoluta persistente y escribible para fotos>
 ```
 
 `VITE_API_URL` se incorpora en el build del frontend. Si cambia el dominio público, actualiza tanto `VITE_API_URL` como `FRONTEND_URL` y vuelve a compilar. El backend valida en producción el origen HTTPS, las variables `DB_*` y ambos secretos. Nunca guardes valores secretos en Git ni incluyas archivos `.env` en el despliegue.
+
+No uses una carpeta del paquete de despliegue para `ATTENDANCE_UPLOADS_DIR`: puede reemplazarse en la siguiente publicación. Antes de aceptar fichajes reales, confirma que la ruta persiste tras reiniciar/re-desplegar y que el usuario Node puede escribir y leer fotos. Configura copia diaria de esa ruta y un volcado consistente de MySQL hacia almacenamiento externo, conserva al menos 400 días y realiza una prueba de restauración. Si el plan de hosting no ofrece almacenamiento persistente externo al despliegue, no cumple la conservación solicitada hasta añadir un proveedor de objetos duradero.
+
+Después de aplicar la migración existente, vuelve a guardar el PIN de cada empleado en **Cuentas de acceso**: los PIN antiguos no contienen el índice HMAC nuevo. El kiosco está disponible en `/?terminal=1`; limita físicamente el acceso a la tableta y protege el dispositivo, ya que el PIN de cuatro cifras es un factor de conveniencia, no sustituye la autenticación individual.
 
 ## Rutas
 

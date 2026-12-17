@@ -42,37 +42,26 @@ export function KioskCheckView() {
 
   const handleKioskSubmit = async () => {
     setStatusBanner(null);
-
-    if (pin.length !== 4) {
-      setStatusBanner({ ok: false, text: "Introduce tu código personal de 4 cifras." });
-      return;
-    }
-
-    const currentGeo = geo.position ?? (await geo.refreshLocation());
-    if (!currentGeo) {
-      setStatusBanner({
-        ok: false,
-        text: "El terminal necesita una ubicación activa en el centro de trabajo.",
-      });
-      return;
-    }
-
-    // Comprueba que la cámara está activa antes de continuar
-    if (camera.status !== "ready") {
-      await camera.startCamera();
-    }
-
-    const capturedFile = await camera.capturePhoto();
-    if (!capturedFile) {
-      setStatusBanner({
-        ok: false,
-        text: "No se pudo capturar la fotografía en directo desde la tableta.",
-      });
-      return;
-    }
-
     setSubmitting(true);
     try {
+      if (pin.length !== 4) {
+        throw new Error("Introduce tu código personal de 4 cifras.");
+      }
+
+      const currentGeo = await geo.refreshLocation();
+      if (!currentGeo) {
+        throw new Error("El terminal necesita una ubicación activa en el centro de trabajo.");
+      }
+
+      if (camera.status !== "ready") {
+        await camera.startCamera();
+      }
+
+      const capturedFile = await camera.capturePhoto();
+      if (!capturedFile) {
+        throw new Error("No se pudo capturar la fotografía en directo desde la tableta.");
+      }
+
       const formData = new FormData();
       formData.append("pin", pin);
       formData.append("branchId", String(branchId));
@@ -83,14 +72,12 @@ export function KioskCheckView() {
       formData.append("deviceInfo", `KIOSK-${branchId} | ${navigator.userAgent.slice(0, 140)}`);
       formData.append("photo", capturedFile, capturedFile.name);
 
-      const token = localStorage.getItem("token") || "";
-      const response = await fetch(apiEndpoint(`/api/v1/attendance/${action}`), {
+      const response = await fetch(apiEndpoint(`/api/v1/attendance/kiosk/${action}`), {
         method: "POST",
-        headers: { Authorization: `Bearer ${token}` },
         body: formData,
       });
 
-      const data = await response.json();
+      const data = await response.json().catch(() => ({}));
       if (!response.ok) {
         throw new Error(data.message || "El código no es válido o no se ha podido registrar la asistencia.");
       }
@@ -110,6 +97,7 @@ export function KioskCheckView() {
         ok: false,
         text: err instanceof Error ? err.message : "No se ha podido registrar la asistencia.",
       });
+      setPin("");
       void camera.startCamera();
     } finally {
       setSubmitting(false);

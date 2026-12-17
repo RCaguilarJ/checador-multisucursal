@@ -36,7 +36,7 @@ export function EmployeeCheckView({
   user: { id: number; fullName: string; employeeCode: string; branchId: number | null; privacyNoticeAccepted: boolean };
   onLogout: () => void;
 }) {
-  const [selectedBranchId, setSelectedBranchId] = useState<number>(user.branchId ?? 1);
+  const [selectedBranchId, setSelectedBranchId] = useState<number>(user.branchId ?? 0);
   const [branches, setBranches] = useState<BranchOption[]>(DEFAULT_BRANCHES);
   const [branchesError, setBranchesError] = useState("");
   const [privacyAccepted, setPrivacyAccepted] = useState(user.privacyNoticeAccepted);
@@ -58,7 +58,7 @@ export function EmployeeCheckView({
   const stopCamera = camera.stopCamera;
   const refreshLocation = geo.refreshLocation;
 
-  const selectedBranch = branches.find((b) => b.id === (user.branchId ?? selectedBranchId)) || branches[0];
+  const selectedBranch = branches.find((branch) => branch.id === selectedBranchId) || branches[0];
 
   useEffect(() => {
     if (privacyAccepted) {
@@ -90,12 +90,18 @@ export function EmployeeCheckView({
   };
 
   useEffect(() => {
-    fetch(apiEndpoint("/api/v1/auth/public/branches")).then(response => response.json()).then(data => {
-      if (!Array.isArray(data.branches)) return;
+    const token = localStorage.getItem("token") || "";
+    fetch(apiEndpoint("/api/v1/attendance/eligible-branches"), {
+      headers: { Authorization: `Bearer ${token}` },
+    }).then(response => response.json().then(data => ({ response, data }))).then(({ response, data }) => {
+      if (!response.ok) throw new Error(data.message || "No se han podido cargar tus sucursales programadas.");
+      if (!Array.isArray(data.branches)) throw new Error("La respuesta de sucursales no es válida.");
       setBranches(data.branches);
-      if (user.branchId === null && data.branches.length) setSelectedBranchId((current) => data.branches.some((branch: BranchOption) => branch.id === current) ? current : data.branches[0].id);
-    }).catch(() => setBranchesError("No se han podido cargar las sucursales."));
-  }, [user.branchId]);
+      setSelectedBranchId((current) => data.branches.some((branch: BranchOption) => branch.id === current)
+        ? current
+        : data.branches[0]?.id ?? 0);
+    }).catch((error: unknown) => setBranchesError(error instanceof Error ? error.message : "No se han podido cargar las sucursales."));
+  }, []);
 
   const distanceMeters = geo.position && selectedBranch
     ? estimateDistanceMeters(
@@ -139,13 +145,11 @@ export function EmployeeCheckView({
         return;
       }
 
-      const fileToSend = action === "check-in"
-        ? camera.photoFile ?? (await camera.capturePhoto())
-        : null;
-      if (action === "check-in" && !fileToSend) {
+      const fileToSend = camera.photoFile ?? (await camera.capturePhoto());
+      if (!fileToSend) {
         setFeedback({
           type: "error",
-          message: "Debes hacerte una foto en directo con la cámara frontal para registrar la entrada.",
+          message: "Debes hacerte una foto en directo con la cámara frontal para registrar la asistencia.",
         });
         return;
       }
@@ -186,6 +190,7 @@ export function EmployeeCheckView({
           action === "check-in" ? "Entrada" : "Salida"
         } registrada. Hora del servidor: ${data.serverTime ?? "correcta"}${integritySuffix}`,
       });
+      void camera.startCamera();
     } catch (err) {
       setFeedback({
         type: "error",
@@ -206,17 +211,19 @@ export function EmployeeCheckView({
           <p className="text-xs text-slate-400">Empleado</p>
           <h2 className="text-base font-bold text-white">{user.fullName} · {user.employeeCode}</h2>
         </div>
-        {user.branchId === null && <select
+        <select
           value={selectedBranchId}
           onChange={(e) => setSelectedBranchId(Number(e.target.value))}
+          disabled={branches.length === 0}
           className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
         >
+          {branches.length === 0 && <option value={0}>No hay turnos disponibles</option>}
           {branches.map((branch) => (
             <option key={branch.id} value={branch.id}>
               {branch.name}
             </option>
           ))}
-        </select>}
+        </select>
       </div>
 
       {/* Estado de ubicación y zona de fichaje */}
@@ -364,7 +371,7 @@ export function EmployeeCheckView({
           <h2 id="privacy-notice-title" className="mt-2 text-xl font-bold">Aviso de privacidad para el control de asistencia</h2>
           <div className="mt-4 space-y-3 text-sm leading-6 text-slate-300">
             <p>Para registrar y verificar la asistencia, el sistema trata tu nombre, código de empleado y centro de trabajo, además de la fecha y hora del registro.</p>
-            <p>Al registrar una entrada, el sistema solicita tu ubicación GPS y una fotografía en directo. Para entradas y salidas se valida la ubicación; las entradas además generan una huella digital SHA-256 para comprobar su integridad.</p>
+            <p>Al registrar una entrada o salida, el sistema solicita tu ubicación GPS y una fotografía en directo. Se valida que estés en la sucursal programada; las entradas además generan una huella digital SHA-256 para comprobar su integridad.</p>
             <p>Estos datos se utilizan para gestionar y verificar la asistencia, validar que el fichaje se realiza en el centro asignado y conservar la integridad de los registros. La cámara y la ubicación solo se activan después de aceptar este aviso.</p>
             <p>Para consultar el domicilio del responsable, los plazos de conservación, posibles transferencias, las opciones para limitar el uso de tus datos y los medios para ejercer tus derechos de acceso, rectificación, cancelación u oposición, solicita el aviso integral a Administración antes de aceptar.</p>
           </div>

@@ -14,6 +14,7 @@ function makeProductionEnvironment(): NodeJS.ProcessEnv {
     DB_NAME: "test_database",
     JWT_SECRET: "test-jwt-secret-with-at-least-32-characters",
     INTEGRITY_HMAC_SECRET: "test-hmac-secret-with-at-least-32-characters",
+    ATTENDANCE_UPLOADS_DIR: "C:\\attendance-uploads",
   };
 }
 
@@ -41,6 +42,15 @@ test("rechaza DB_PORT no válido", () => {
   assert.throws(
     () => validateRuntimeEnvironment(env),
     (error: unknown) => error instanceof Error && error.message.includes("DB_PORT"),
+  );
+});
+
+test("requiere una ruta absoluta persistente para evidencia en producción", () => {
+  const env = makeProductionEnvironment();
+  env.ATTENDANCE_UPLOADS_DIR = "uploads";
+  assert.throws(
+    () => validateRuntimeEnvironment(env),
+    (error: unknown) => error instanceof Error && error.message.includes("ATTENDANCE_UPLOADS_DIR"),
   );
 });
 

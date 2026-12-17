@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import path from "node:path";
 
 const REQUIRED_PRODUCTION_VARIABLES = [
   "FRONTEND_URL",
@@ -9,6 +10,7 @@ const REQUIRED_PRODUCTION_VARIABLES = [
   "DB_NAME",
   "JWT_SECRET",
   "INTEGRITY_HMAC_SECRET",
+  "ATTENDANCE_UPLOADS_DIR",
 ] as const;
 
 export function validateRuntimeEnvironment(env: NodeJS.ProcessEnv = process.env): void {
@@ -19,6 +21,9 @@ export function validateRuntimeEnvironment(env: NodeJS.ProcessEnv = process.env)
 
   if (env.JWT_SECRET && env.JWT_SECRET.length < 32) invalid.push("JWT_SECRET (minimum 32 characters)");
   if (env.INTEGRITY_HMAC_SECRET && env.INTEGRITY_HMAC_SECRET.length < 32) invalid.push("INTEGRITY_HMAC_SECRET (minimum 32 characters)");
+  if (env.ATTENDANCE_UPLOADS_DIR?.trim() && !path.isAbsolute(env.ATTENDANCE_UPLOADS_DIR.trim())) {
+    invalid.push("ATTENDANCE_UPLOADS_DIR (must be an absolute path)");
+  }
 
   const dbPortValue = env.DB_PORT?.trim();
   const dbPort = Number(dbPortValue);
@@ -45,6 +50,17 @@ export function validateRuntimeEnvironment(env: NodeJS.ProcessEnv = process.env)
     ];
     throw new Error(`Production configuration is incomplete. ${details.join(". ")}.`);
   }
+}
+
+export function getAttendanceUploadsDirectory(env: NodeJS.ProcessEnv = process.env): string {
+  const configuredDirectory = env.ATTENDANCE_UPLOADS_DIR?.trim();
+  if (env.NODE_ENV === "production" && !configuredDirectory) {
+    throw new Error("ATTENDANCE_UPLOADS_DIR must point to persistent storage in production.");
+  }
+  if (configuredDirectory && !path.isAbsolute(configuredDirectory)) {
+    throw new Error("ATTENDANCE_UPLOADS_DIR must be an absolute path.");
+  }
+  return configuredDirectory ? path.resolve(configuredDirectory) : path.resolve(process.cwd(), "uploads");
 }
 
 export function getSafeDatabaseDiagnostics(env: NodeJS.ProcessEnv = process.env) {

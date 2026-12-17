@@ -178,22 +178,35 @@ function parseManagedUser(body: Record<string, unknown>): ManagedUserInput {
     fullName: typeof body.fullName === "string" ? body.fullName : "",
     email: typeof body.email === "string" ? body.email : "",
     ...(typeof body.password === "string" && body.password ? { password: body.password } : {}),
+    ...(typeof body.pin === "string" && body.pin ? { pin: body.pin } : {}),
     role,
     branchId,
-    workDays: Array.isArray(body.workDays) ? body.workDays.map(Number) : [],
-    scheduledStartTime: typeof body.scheduledStartTime === "string" ? body.scheduledStartTime : "",
-    scheduledEndTime: typeof body.scheduledEndTime === "string" ? body.scheduledEndTime : "",
+    schedules: Array.isArray(body.schedules)
+      ? body.schedules.map((value) => {
+          const schedule = typeof value === "object" && value !== null
+            ? value as Record<string, unknown>
+            : {};
+          return {
+            branchId: Number(schedule.branchId),
+            dayOfWeek: Number(schedule.dayOfWeek),
+            shiftName: typeof schedule.shiftName === "string" ? schedule.shiftName : "",
+            scheduledStartTime: typeof schedule.scheduledStartTime === "string" ? schedule.scheduledStartTime : "",
+            scheduledEndTime: typeof schedule.scheduledEndTime === "string" ? schedule.scheduledEndTime : "",
+            gracePeriodMinutes: Number(schedule.gracePeriodMinutes),
+          };
+        })
+      : [],
   };
 }
 
 function sendUserError(res: Response, error: unknown): void {
   const message = error instanceof Error ? error.message : "No se ha podido guardar la cuenta.";
-  if (/no puedes|no existe|no se puede|obligatorios|válid|contraseña|selecciona|centro de trabajo|día laborable|horas de entrada/i.test(message)) {
+  if (/no puedes|no existe|no se puede|obligatorios|válid|contraseña|PIN|selecciona|centro de trabajo|turno|horario|traslapar|sucursal/i.test(message)) {
     res.status(400).json({ message });
     return;
   }
   if (hasErrorCode(error, "ER_DUP_ENTRY")) {
-    res.status(409).json({ message: "Ya existe una cuenta con ese correo o código de empleado." });
+    res.status(409).json({ message: "Ya existe una cuenta con ese correo, código de empleado o PIN de terminal." });
     return;
   }
   console.error("[AUTH] No se pudo guardar la cuenta.");

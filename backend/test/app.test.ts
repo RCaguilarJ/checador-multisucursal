@@ -120,15 +120,59 @@ test("attendance consultation and evidence routes require authentication", async
   try {
     const routes = [
       "/api/v1/attendance/records",
+      "/api/v1/attendance/manager/records",
       "/api/v1/attendance/consultations/weekly?weekStart=2026-12-14",
+      "/api/v1/attendance/consultations/export?view=weekly&weekStart=2026-12-14",
       "/api/v1/attendance/consultations/history?employeeId=1",
+      "/api/v1/attendance/eligible-branches",
       "/api/v1/attendance/records/1/photo",
+      "/api/v1/attendance/records/1/audit",
     ];
     for (const route of routes) {
       const response = await fetch(`http://127.0.0.1:${address.port}${route}`);
       assert.equal(response.status, 401);
       assert.deepEqual(await response.json(), { message: "Inicia sesión para continuar." });
     }
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
+
+test("attendance corrections require authentication", async () => {
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+
+  assert.ok(address && typeof address !== "string");
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/v1/attendance/records/1/correction`,
+      { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ reason: "Ajuste autorizado" }) },
+    );
+    assert.equal(response.status, 401);
+    assert.deepEqual(await response.json(), { message: "Inicia sesión para continuar." });
+  } finally {
+    server.close();
+    await once(server, "close");
+  }
+});
+
+test("kiosk attendance route exists and requires a live photo", async () => {
+  const server = app.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const address = server.address();
+
+  assert.ok(address && typeof address !== "string");
+  try {
+    const response = await fetch(
+      `http://127.0.0.1:${address.port}/api/v1/attendance/kiosk/check-in`,
+      { method: "POST" },
+    );
+    assert.equal(response.status, 400);
+    assert.deepEqual(await response.json(), {
+      message: "La fotografía en vivo es obligatoria y debe ser JPEG o PNG (máx. 5 MB).",
+    });
   } finally {
     server.close();
     await once(server, "close");

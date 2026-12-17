@@ -9,22 +9,32 @@ type ManagedUser = {
   branchId: number | null;
   branchName: string | null;
   isActive: boolean;
-  workDays: number[];
-  scheduledStartTime: string | null;
-  scheduledEndTime: string | null;
+  schedules: EmployeeShift[];
 };
 
 type Branch = { id: number; name: string };
+type EmployeeShift = {
+  branchId: number;
+  branchName: string;
+  dayOfWeek: number;
+  shiftName: string;
+  scheduledStartTime: string;
+  scheduledEndTime: string;
+  gracePeriodMinutes: number;
+};
+type ShiftForm = Omit<EmployeeShift, "branchName" | "branchId" | "gracePeriodMinutes"> & {
+  branchId: string;
+  gracePeriodMinutes: string;
+};
 type FormValues = {
   employeeCode: string;
   fullName: string;
   email: string;
   password: string;
+  pin: string;
   role: ManagedUser["role"];
   branchId: string;
-  workDays: number[];
-  scheduledStartTime: string;
-  scheduledEndTime: string;
+  schedules: ShiftForm[];
 };
 
 const WEEK_DAYS = [
@@ -42,11 +52,10 @@ const emptyForm: FormValues = {
   fullName: "",
   email: "",
   password: "",
+  pin: "",
   role: "EMPLOYEE",
   branchId: "",
-  workDays: [],
-  scheduledStartTime: "",
-  scheduledEndTime: "",
+  schedules: [],
 };
 
 function readToken() {
@@ -94,11 +103,17 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
       fullName: user.fullName,
       email: user.email,
       password: "",
+      pin: "",
       role: user.role,
       branchId: user.branchId === null ? "" : String(user.branchId),
-      workDays: user.workDays,
-      scheduledStartTime: user.scheduledStartTime ?? "",
-      scheduledEndTime: user.scheduledEndTime ?? "",
+      schedules: user.schedules.map((schedule) => ({
+        branchId: String(schedule.branchId),
+        dayOfWeek: schedule.dayOfWeek,
+        shiftName: schedule.shiftName,
+        scheduledStartTime: schedule.scheduledStartTime,
+        scheduledEndTime: schedule.scheduledEndTime,
+        gracePeriodMinutes: String(schedule.gracePeriodMinutes),
+      })),
     });
     document.getElementById("account-form")?.scrollIntoView({ behavior: "smooth" });
   }
@@ -110,16 +125,8 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
 
   async function submitForm(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (form.role === "EMPLOYEE" && form.workDays.length === 0) {
-      setError("Selecciona al menos un día laborable para el empleado.");
-      return;
-    }
-    if (
-      form.role === "EMPLOYEE"
-      && form.scheduledStartTime
-      && form.scheduledStartTime === form.scheduledEndTime
-    ) {
-      setError("La hora de salida debe ser distinta de la hora de entrada.");
+    if (form.role === "EMPLOYEE" && form.schedules.length === 0) {
+      setError("Agrega al menos un turno para el empleado.");
       return;
     }
     setSaving(true);
@@ -137,7 +144,13 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
           body: JSON.stringify({
             ...form,
             branchId: form.branchId ? Number(form.branchId) : null,
-            workDays: form.role === "EMPLOYEE" ? form.workDays : [],
+            schedules: form.role === "EMPLOYEE"
+              ? form.schedules.map((schedule) => ({
+                  ...schedule,
+                  branchId: Number(schedule.branchId),
+                  gracePeriodMinutes: Number(schedule.gracePeriodMinutes),
+                }))
+              : [],
             ...(form.password ? {} : { password: undefined }),
           }),
         }
@@ -196,6 +209,10 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
         <label className="space-y-1 text-xs text-slate-300">{editingId === null ? "Contraseña inicial" : "Nueva contraseña (opcional)"}
           <input required={editingId === null} minLength={8} type="password" autoComplete="new-password" value={form.password} onChange={(event) => setForm({ ...form, password: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" />
         </label>
+        {form.role === "EMPLOYEE" && <label className="space-y-1 text-xs text-slate-300">PIN para terminal (4 cifras, opcional)
+          <input inputMode="numeric" pattern="[0-9]{4}" maxLength={4} autoComplete="off" value={form.pin} onChange={(event) => setForm({ ...form, pin: event.target.value.replace(/\D/g, "").slice(0, 4) })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" />
+          <span className="block text-slate-500">Al editar, déjalo vacío para conservar el PIN actual.</span>
+        </label>}
         <label className="space-y-1 text-xs text-slate-300">Rol
           <select value={form.role} onChange={(event) => setForm({ ...form, role: event.target.value as FormValues["role"] })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white">
             <option value="EMPLOYEE">Empleado</option><option value="MANAGER">Encargado</option><option value="ADMIN">Administrador</option>
@@ -208,34 +225,51 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
         </label>}
         {form.role === "EMPLOYEE" && (
           <>
-            <fieldset className="space-y-2 md:col-span-2">
-              <legend className="text-xs text-slate-300">Días laborables</legend>
-              <div className="flex flex-wrap gap-2">
-                {WEEK_DAYS.map((day) => (
-                  <label key={day.value} className="flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-slate-200">
-                    <input
-                      type="checkbox"
-                      checked={form.workDays.includes(day.value)}
-                      onChange={(event) => setForm({
-                        ...form,
-                        workDays: event.target.checked
-                          ? [...form.workDays, day.value].sort((a, b) => a - b)
-                          : form.workDays.filter((value) => value !== day.value),
-                      })}
-                      className="accent-emerald-500"
-                    />
-                    {day.label}
-                  </label>
-                ))}
+            <div className="space-y-3 md:col-span-2">
+              <div className="flex items-center justify-between gap-3">
+                <h4 className="text-xs font-semibold text-slate-300">Turnos semanales</h4>
+                <button
+                  type="button"
+                  onClick={() => setForm((current) => ({
+                    ...current,
+                    schedules: [...current.schedules, {
+                      branchId: current.branchId,
+                      dayOfWeek: 1,
+                      shiftName: "Turno",
+                      scheduledStartTime: "08:00",
+                      scheduledEndTime: "16:00",
+                      gracePeriodMinutes: "10",
+                    }],
+                  }))}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-emerald-300"
+                >
+                  Añadir turno
+                </button>
               </div>
-            </fieldset>
-            <label className="space-y-1 text-xs text-slate-300">Hora de entrada
-              <input required type="time" value={form.scheduledStartTime} onChange={(event) => setForm({ ...form, scheduledStartTime: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" />
-            </label>
-            <label className="space-y-1 text-xs text-slate-300">Hora de salida
-              <input required type="time" value={form.scheduledEndTime} onChange={(event) => setForm({ ...form, scheduledEndTime: event.target.value })} className="mt-1 w-full rounded-lg border border-slate-700 bg-slate-900 px-3 py-2 text-sm text-white" />
-            </label>
-            <p className="text-xs text-slate-500 md:col-span-2">El horario se aplicará a los días seleccionados. Si la salida es al día siguiente, ingresa una hora menor que la de entrada. Los cambios al editar la cuenta entrarán en vigor al día siguiente.</p>
+              {form.schedules.length === 0 && <p className="text-xs text-slate-500">Aún no hay turnos. Añade uno por cada día, horario y sucursal que corresponda.</p>}
+              {form.schedules.map((schedule, index) => (
+                <div key={index} className="grid grid-cols-1 gap-2 rounded-lg border border-slate-800 bg-slate-900 p-3 sm:grid-cols-2 lg:grid-cols-6">
+                  <label className="space-y-1 text-xs text-slate-400">Sucursal
+                    <select required value={schedule.branchId} onChange={(event) => setForm((current) => ({ ...current, schedules: current.schedules.map((item, itemIndex) => itemIndex === index ? { ...item, branchId: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white">
+                      <option value="">Selecciona</option>{branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
+                    </select>
+                  </label>
+                  <label className="space-y-1 text-xs text-slate-400">Día
+                    <select value={schedule.dayOfWeek} onChange={(event) => setForm((current) => ({ ...current, schedules: current.schedules.map((item, itemIndex) => itemIndex === index ? { ...item, dayOfWeek: Number(event.target.value) } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white">
+                      {WEEK_DAYS.map((day) => <option key={day.value} value={day.value}>{day.label}</option>)}
+                    </select>
+                  </label>
+                  <label className="space-y-1 text-xs text-slate-400">Nombre<input required value={schedule.shiftName} onChange={(event) => setForm((current) => ({ ...current, schedules: current.schedules.map((item, itemIndex) => itemIndex === index ? { ...item, shiftName: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white" /></label>
+                  <label className="space-y-1 text-xs text-slate-400">Entrada<input required type="time" value={schedule.scheduledStartTime} onChange={(event) => setForm((current) => ({ ...current, schedules: current.schedules.map((item, itemIndex) => itemIndex === index ? { ...item, scheduledStartTime: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white" /></label>
+                  <label className="space-y-1 text-xs text-slate-400">Salida<input required type="time" value={schedule.scheduledEndTime} onChange={(event) => setForm((current) => ({ ...current, schedules: current.schedules.map((item, itemIndex) => itemIndex === index ? { ...item, scheduledEndTime: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white" /></label>
+                  <div className="flex items-end gap-2">
+                    <label className="flex-1 space-y-1 text-xs text-slate-400">Tolerancia (min)<input required type="number" min="0" max="120" value={schedule.gracePeriodMinutes} onChange={(event) => setForm((current) => ({ ...current, schedules: current.schedules.map((item, itemIndex) => itemIndex === index ? { ...item, gracePeriodMinutes: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white" /></label>
+                    <button type="button" aria-label="Quitar turno" onClick={() => setForm((current) => ({ ...current, schedules: current.schedules.filter((_, itemIndex) => itemIndex !== index) }))} className="rounded border border-rose-900 px-2 py-2 text-xs text-rose-300">Quitar</button>
+                  </div>
+                </div>
+              ))}
+              <p className="text-xs text-slate-500">Puedes asignar varios turnos y sucursales por semana. Los cambios entran en vigor al día siguiente; la salida puede ser al día siguiente si la hora es menor que la entrada.</p>
+            </div>
           </>
         )}
         <div className="flex flex-wrap gap-2 md:col-span-2">
@@ -249,7 +283,7 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
           <table className="w-full text-left text-sm">
             <thead><tr className="border-b border-slate-800 text-xs text-slate-400"><th className="py-2 pr-3">Código</th><th className="py-2 pr-3">Nombre</th><th className="py-2 pr-3">Correo</th><th className="py-2 pr-3">Rol</th><th className="py-2 pr-3">Centro</th><th className="py-2 pr-3">Horario</th><th className="py-2 pr-3">Estado</th><th className="py-2">Acciones</th></tr></thead>
             <tbody className="divide-y divide-slate-800 text-slate-200">{users.map((user) => <tr key={user.id} className={!user.isActive ? "opacity-50" : ""}>
-              <td className="py-3 pr-3">{user.employeeCode}</td><td className="py-3 pr-3">{user.fullName}</td><td className="py-3 pr-3">{user.email}</td><td className="py-3 pr-3">{{ ADMIN: "Administrador", MANAGER: "Encargado", EMPLOYEE: "Empleado" }[user.role]}</td><td className="py-3 pr-3">{user.branchName ?? "Todos los centros"}</td><td className="py-3 pr-3">{user.role === "EMPLOYEE" && user.scheduledStartTime && user.scheduledEndTime ? <><span className="block">{user.scheduledStartTime}–{user.scheduledEndTime}</span><span className="text-xs text-slate-400">{user.workDays.map((day) => WEEK_DAYS.find((item) => item.value === day)?.label).filter(Boolean).join(", ")}</span></> : "—"}</td><td className="py-3 pr-3">{user.isActive ? "Activa" : "Desactivada"}</td>
+              <td className="py-3 pr-3">{user.employeeCode}</td><td className="py-3 pr-3">{user.fullName}</td><td className="py-3 pr-3">{user.email}</td><td className="py-3 pr-3">{{ ADMIN: "Administrador", MANAGER: "Encargado", EMPLOYEE: "Empleado" }[user.role]}</td><td className="py-3 pr-3">{user.branchName ?? "Todos los centros"}</td><td className="py-3 pr-3">{user.schedules.length ? user.schedules.map((shift, index) => <span key={index} className="block whitespace-nowrap text-xs">{WEEK_DAYS.find((day) => day.value === shift.dayOfWeek)?.label} · {shift.shiftName} · {shift.scheduledStartTime}–{shift.scheduledEndTime} · {shift.branchName}</span>) : "—"}</td><td className="py-3 pr-3">{user.isActive ? "Activa" : "Desactivada"}</td>
               <td className="py-3"><div className="flex gap-2"><button type="button" onClick={() => startEdit(user)} className="text-emerald-300 hover:text-emerald-200">Editar</button><button type="button" onClick={() => void deleteUser(user)} className="text-rose-300 hover:text-rose-200">Eliminar</button></div></td>
             </tr>)}</tbody>
           </table>

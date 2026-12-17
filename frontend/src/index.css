@@ -47,3 +47,44 @@ select {
   box-shadow: 0 1px 5px #0009;
   transform: rotate(-45deg);
 }
+
+@media print {
+  body,
+  #root {
+    min-width: 0;
+    color: #111;
+    background: #fff;
+  }
+
+  body * {
+    visibility: hidden;
+  }
+
+  .attendance-consultations,
+  .attendance-consultations * {
+    visibility: visible;
+    color: #111 !important;
+    background-color: #fff !important;
+    border-color: #bbb !important;
+  }
+
+  .attendance-consultations {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    padding: 0;
+  }
+
+  .attendance-consultations .no-print {
+    display: none !important;
+  }
+
+  .attendance-consultations table {
+    width: 100%;
+    font-size: 8pt;
+  }
+
+  .attendance-consultations tr {
+    break-inside: avoid;
+  }
+}
