@@ -127,6 +127,7 @@ CREATE TABLE attendance_logs (
     CASE WHEN check_out_at IS NULL THEN user_id ELSE NULL END
   ) STORED,
   late_minutes INT UNSIGNED NOT NULL DEFAULT 0,
+  grace_period_snapshot SMALLINT UNSIGNED NULL,
   scheduled_start_snapshot DATETIME NULL,
   scheduled_end_snapshot DATETIME NULL,
   integrity_hash CHAR(64) NOT NULL,

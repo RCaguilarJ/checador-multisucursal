@@ -20,6 +20,7 @@ type ConsultationRecord = {
   checkInTime: string;
   checkOutTime: string | null;
   lateMinutes: number;
+  gracePeriodMinutes: number | null;
   workMinutes: number | null;
   scheduledStartTime: string | null;
   scheduledEndTime: string | null;
@@ -74,6 +75,26 @@ function formatDuration(minutes: number | null): string {
   const hours = Math.floor(minutes / 60);
   const remainingMinutes = minutes % 60;
   return `${hours} h ${String(remainingMinutes).padStart(2, "0")} min`;
+}
+
+function formatLateCalculation(record: ConsultationRecord): string {
+  if (!record.scheduledStartTime) {
+    return "Sin hora de inicio programada para reconstruir el cálculo.";
+  }
+  if (record.gracePeriodMinutes === null) {
+    return `Retraso guardado al fichar: ${record.lateMinutes} min. La tolerancia no quedó guardada en este registro histórico.`;
+  }
+
+  const [startHour, startMinute] = record.scheduledStartTime.split(":").map(Number);
+  const [checkInHour, checkInMinute, checkInSecond] = record.checkInTime.split(":").map(Number);
+  const scheduledStartSeconds = startHour! * 3600 + startMinute! * 60;
+  const checkInSeconds = checkInHour! * 3600 + checkInMinute! * 60 + (checkInSecond ?? 0);
+  const elapsedMinutes = Math.floor((checkInSeconds - scheduledStartSeconds) / 60);
+  const calculatedLateMinutes = Math.max(0, elapsedMinutes - record.gracePeriodMinutes);
+  const comparison = calculatedLateMinutes === record.lateMinutes
+    ? ""
+    : ` Aviso: no coincide con los ${record.lateMinutes} min guardados.`;
+  return `${Math.max(0, elapsedMinutes)} min desde inicio − ${record.gracePeriodMinutes} min de tolerancia = ${calculatedLateMinutes} min.${comparison}`;
 }
 
 function readToken(): string {
@@ -351,6 +372,15 @@ export function AttendanceConsultations({ apiUrl }: { apiUrl: string }) {
             <p className="text-xs text-slate-400">
               {weeklyTotals.employeesWithRecords} empleados con fichajes esta semana. Las horas suman solo sesiones cerradas; los retrasos usan el cálculo guardado al fichar. El excedente mide minutos después de la salida programada y no descuenta descansos.
             </p>
+            <details className="rounded-lg border border-slate-800 bg-slate-950 p-3 text-xs text-slate-300">
+              <summary className="cursor-pointer font-semibold text-slate-200">Cómo se calculan y verifican los minutos</summary>
+              <div className="mt-2 space-y-1.5">
+                <p><strong>Retraso:</strong> máximo entre 0 y los minutos completos entre la entrada registrada y el inicio programado, menos la tolerancia configurada. El backend guarda el resultado y, para fichajes nuevos, también guarda la tolerancia aplicada.</p>
+                <p><strong>Excedente:</strong> máximo entre 0 y los minutos completos entre la salida registrada y el fin del turno guardado. Solo existe cuando el fichaje está cerrado.</p>
+                <p>Los horarios se interpretan en la zona horaria de la sucursal. Cada fila muestra la fórmula aplicada. En fichajes antiguos sin tolerancia guardada se presenta el retraso histórico, pero no se puede reconstruir exactamente esa tolerancia.</p>
+                <p>“Turnos programados sin ficha” se calcula con el horario vigente de la semana. Si no coincide con el horario guardado en un fichaje, verifica el historial de horarios antes de concluir que hubo retraso o falta.</p>
+              </div>
+            </details>
             <p className="text-xs text-slate-500">
               “Turno sin ficha” se basa en los días programados; valida permisos o descansos antes de considerarlo falta.
             </p>
@@ -487,7 +517,10 @@ function AttendanceTable({
               </td>
               <td className="py-2.5 pr-4 whitespace-nowrap">{formatDuration(record.workMinutes)}</td>
               <td className={`py-2.5 whitespace-nowrap ${record.lateMinutes > 0 ? "text-amber-300" : "text-slate-300"}`}>
-                {record.lateMinutes > 0 ? `${record.lateMinutes} min` : "—"}
+                <span className="block">{record.lateMinutes > 0 ? `${record.lateMinutes} min` : "—"}</span>
+                <span className="mt-1 block max-w-56 whitespace-normal text-[10px] leading-4 text-slate-500">
+                  {formatLateCalculation(record)}
+                </span>
               </td>
               <td className="py-2.5 whitespace-nowrap">
                 {record.overtimeMinutes === null ? "—" : record.overtimeMinutes > 0 ? `${record.overtimeMinutes} min` : "—"}

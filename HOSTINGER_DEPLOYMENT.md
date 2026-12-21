@@ -17,7 +17,7 @@ El build de la raíz compila el backend y el frontend. Express sirve `frontend/d
 
 Asigna `https://good-skyblue-crab-94.hostingersite.com/` a esta aplicación Node.js. El frontend y la API quedan en el mismo origen.
 
-Para una base ya existente, respáldala. Si todavía no aplicaste la migración de horarios anterior, ejecuta `database/migrations/20261216_employee_weekly_schedules.sql` primero; después ejecuta una sola vez `database/migrations/20261217_attendance_evidence_and_audit.sql`. Si ya existe `employee_weekly_schedules` y las columnas `scheduled_*_snapshot`, ejecuta únicamente la 20261217. Antes, revisa que no existan varios registros abiertos por empleado (consulta en README). La segunda migración habilita varios turnos por día/sucursal, evidencia de salida, PIN seguro de kiosco y auditoría de correcciones. Para una base nueva, importa `database/schema.sql` y no vuelvas a ejecutar migraciones sobre ese esquema ya actualizado.
+Para una base ya existente, respáldala. Si todavía no aplicaste la migración de horarios anterior, ejecuta `database/migrations/20261216_employee_weekly_schedules.sql` primero; después ejecuta una sola vez `database/migrations/20261217_attendance_evidence_and_audit.sql`. Si ya existe `employee_weekly_schedules` y las columnas `scheduled_*_snapshot`, ejecuta únicamente la 20261217. Antes, revisa que no existan varios registros abiertos por empleado (consulta en README). Para que cada fichaje nuevo conserve la tolerancia usada en su cálculo de retraso, ejecuta también `database/migrations/20261220_attendance_grace_period_snapshot.sql` antes de desplegar esta versión. Para una base nueva, importa `database/schema.sql`, que ya incluye esta columna, y no ejecutes migraciones encima.
 
 ## Variables de entorno
 

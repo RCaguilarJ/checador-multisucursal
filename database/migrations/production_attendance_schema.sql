@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS attendance_audit_logs (
   after_values JSON NOT NULL,
   previous_hash CHAR(64) NOT NULL,
   audit_hash CHAR(64) NOT NULL,
-  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,son c
   PRIMARY KEY (id),
   KEY ix_attendance_audit_record (attendance_log_id, created_at),
   KEY ix_attendance_audit_actor (actor_user_id, created_at)

@@ -29,6 +29,22 @@ test("late minutes include only minutes beyond the configured grace period", () 
   assert.equal(calculateLateMinutes(new Date("2026-12-20T14:09:59Z"), scheduled, 10), 0);
   assert.equal(calculateLateMinutes(new Date("2026-12-20T14:10:00Z"), scheduled, 10), 0);
   assert.equal(calculateLateMinutes(new Date("2026-12-20T14:20:00Z"), scheduled, 10), 10);
+  assert.equal(
+    calculateLateMinutes(
+      new Date("2026-12-20T16:14:47Z"),
+      new Date("2026-12-20T07:00:00Z"),
+      10,
+    ),
+    544,
+  );
+  assert.equal(
+    calculateLateMinutes(
+      new Date("2026-12-20T16:14:47Z"),
+      new Date("2026-12-20T08:00:00Z"),
+      10,
+    ),
+    484,
+  );
 });
 
 test("overtime includes only time after the scheduled end", () => {

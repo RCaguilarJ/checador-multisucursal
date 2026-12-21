@@ -4,7 +4,7 @@
 
 Para una instalación nueva, crea la base `checador_multisucursal` e importa `database/schema.sql` en phpMyAdmin antes de crear el administrador. El esquema incluye cuentas, sucursales, turnos múltiples, asistencia y auditoría.
 
-Para una base ya existente, respáldala. Si aún no tiene `employee_weekly_schedules` ni las columnas `scheduled_*_snapshot`, aplica primero `database/migrations/20261216_employee_weekly_schedules.sql`; después aplica una sola vez `database/migrations/20261217_attendance_evidence_and_audit.sql`. Si ya aplicaste la migración 20261216 para la versión previa, ejecuta únicamente la 20261217.
+Para una base ya existente, respáldala. Si aún no tiene `employee_weekly_schedules` ni las columnas `scheduled_*_snapshot`, aplica primero `database/migrations/20261216_employee_weekly_schedules.sql`; después aplica una sola vez `database/migrations/20261217_attendance_evidence_and_audit.sql`. Si ya aplicaste la migración 20261216 para la versión previa, ejecuta únicamente la 20261217. Para que las nuevas fichas guarden la tolerancia usada en el retraso, aplica también `database/migrations/20261220_attendance_grace_period_snapshot.sql` antes de desplegar esta versión. En instalaciones nuevas, `database/schema.sql` ya incluye la columna.
 
 La migración nueva agrega varias jornadas semanales por empleado/sucursal, evidencia fotográfica de salida, PIN de terminal y registros verificables de correcciones. Los PIN ya existentes deben volver a asignarse desde **Cuentas de acceso** para habilitarlos en kiosco.
 

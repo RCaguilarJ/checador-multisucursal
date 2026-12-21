@@ -51,6 +51,7 @@ export type AttendanceRecord = {
   distanceMeters: number;
   withinGeofence: boolean;
   lateMinutes: number;
+  gracePeriodMinutes: number | null;
   workMinutes: number | null;
   scheduledStartTime: string | null;
   scheduledEndTime: string | null;
@@ -94,6 +95,7 @@ const attendanceRecordSelect = `SELECT al.id,
        al.check_in_distance_meters,
        al.check_in_is_within_geofence,
        al.late_minutes,
+       al.grace_period_snapshot,
        CASE WHEN al.check_out_at IS NULL THEN NULL
             ELSE GREATEST(TIMESTAMPDIFF(MINUTE, al.check_in_at, al.check_out_at), 0)
        END AS work_minutes,
@@ -115,6 +117,16 @@ const attendanceRecordJoins = `FROM attendance_logs al
      LEFT JOIN employee_schedules es ON es.id = al.schedule_id`;
 
 function parseLocalDatabaseDateTime(value: unknown): Date | null {
+  if (value instanceof Date && !Number.isNaN(value.getTime())) {
+    return new Date(Date.UTC(
+      value.getUTCFullYear(),
+      value.getUTCMonth(),
+      value.getUTCDate(),
+      value.getUTCHours(),
+      value.getUTCMinutes(),
+      value.getUTCSeconds(),
+    ));
+  }
   if (typeof value !== "string") return null;
   const match = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(value);
   if (!match) return null;
@@ -164,6 +176,9 @@ function mapAttendanceRecord(row: RowDataPacket): AttendanceRecord {
     distanceMeters: Number(row.check_in_distance_meters),
     withinGeofence: Boolean(row.check_in_is_within_geofence),
     lateMinutes: Number(row.late_minutes ?? 0),
+    gracePeriodMinutes: row.grace_period_snapshot === null || row.grace_period_snapshot === undefined
+      ? null
+      : Number(row.grace_period_snapshot),
     workMinutes: row.work_minutes === null ? null : Number(row.work_minutes),
     scheduledStartTime: row.scheduled_start_time === null ? null : String(row.scheduled_start_time),
     scheduledEndTime: row.scheduled_end_time === null ? null : String(row.scheduled_end_time),
@@ -374,7 +389,7 @@ export async function correctAttendanceLog(
   try {
     await connection.beginTransaction();
     const [rows] = await connection.query<RowDataPacket[]>(
-      `SELECT check_in_at, check_out_at
+      `SELECT check_in_at, check_out_at, scheduled_start_snapshot, grace_period_snapshot, late_minutes
        FROM attendance_logs
        WHERE id = ?
        FOR UPDATE`,
@@ -385,6 +400,7 @@ export async function correctAttendanceLog(
     const before = {
       checkInAt: formatDatabaseDateTime(rows[0].check_in_at),
       checkOutAt: rows[0].check_out_at === null ? null : formatDatabaseDateTime(rows[0].check_out_at),
+      lateMinutes: Number(rows[0].late_minutes ?? 0),
     };
     const after = {
       checkInAt: input.checkInAt === undefined ? before.checkInAt : parseLocalDateTime(input.checkInAt),
@@ -394,6 +410,22 @@ export async function correctAttendanceLog(
           ? null
           : parseLocalDateTime(input.checkOutAt),
     };
+    const scheduledStartSnapshot = parseLocalDatabaseDateTime(rows[0].scheduled_start_snapshot);
+    const gracePeriodSnapshot = rows[0].grace_period_snapshot === null
+      ? null
+      : Number(rows[0].grace_period_snapshot);
+    let afterLateMinutes = Number(rows[0].late_minutes ?? 0);
+    if (input.checkInAt !== undefined && scheduledStartSnapshot && gracePeriodSnapshot !== null) {
+      const correctedCheckIn = parseLocalDatabaseDateTime(after.checkInAt);
+      if (!correctedCheckIn) throw new Error("La fecha de entrada corregida no es válida.");
+      afterLateMinutes = calculateLateMinutes(
+        correctedCheckIn,
+        scheduledStartSnapshot,
+        gracePeriodSnapshot,
+      );
+    }
+    const afterWithLateMinutes = { ...after, lateMinutes: afterLateMinutes };
+
     if (after.checkOutAt !== null && after.checkOutAt <= after.checkInAt) {
       throw new AttendanceValidationError("La hora de salida debe ser posterior a la hora de entrada.");
     }
@@ -413,7 +445,7 @@ export async function correctAttendanceLog(
       actorUserId,
       reason,
       before,
-      after,
+      after: afterWithLateMinutes,
       previousHash,
     };
     const auditHash = createHmac("sha256", getIntegrityHmacSecret())
@@ -422,9 +454,9 @@ export async function correctAttendanceLog(
 
     await connection.execute(
       `UPDATE attendance_logs
-       SET check_in_at = ?, check_out_at = ?, status = ?
+       SET check_in_at = ?, check_out_at = ?, status = ?, late_minutes = ?
        WHERE id = ?`,
-      [after.checkInAt, after.checkOutAt, after.checkOutAt === null ? "OPEN" : "CLOSED", attendanceLogId]
+      [after.checkInAt, after.checkOutAt, after.checkOutAt === null ? "OPEN" : "CLOSED", afterLateMinutes, attendanceLogId]
     );
     await connection.execute(
       `INSERT INTO attendance_audit_logs
@@ -435,7 +467,7 @@ export async function correctAttendanceLog(
         actorUserId,
         reason,
         JSON.stringify(before),
-        JSON.stringify(after),
+        JSON.stringify(afterWithLateMinutes),
         previousHash,
         auditHash,
       ]
@@ -628,6 +660,7 @@ function generateIntegrityHash(payload: {
   employeeName: string;
   employeeCode: string;
   employeeEmail: string;
+  gracePeriodMinutes: number | null;
   scheduledStart: string | null;
   scheduledEnd: string | null;
   previousIntegrityHash: string;
@@ -755,6 +788,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
 
   let scheduleId: number | null = null;
   let lateMinutes = 0;
+  let gracePeriodSnapshot: number | null = null;
   let scheduledStartSnapshot: string | null = null;
   let scheduledEndSnapshot: string | null = null;
 
@@ -762,6 +796,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
     const schedule = schedRows[0]!;
     scheduleId = Number(schedule.id);
     const graceMinutes = Number(schedule.grace_period_minutes ?? 10);
+    gracePeriodSnapshot = graceMinutes;
     const scheduledStartDate = interpretUtcFieldsInTimeZone(
       new Date(schedule.scheduled_start),
       branch.timezone,
@@ -817,11 +852,8 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
       const scheduledEndDate = scheduleCandidate.scheduledEndDate;
       scheduledStartSnapshot = formatDateTimeInTimeZone(scheduledStartDate, branch.timezone);
       scheduledEndSnapshot = formatDateTimeInTimeZone(scheduledEndDate, branch.timezone);
-      lateMinutes = calculateLateMinutes(
-        nowServer,
-        scheduledStartDate,
-        Number(schedule.grace_period_minutes ?? 10),
-      );
+      gracePeriodSnapshot = Number(schedule.grace_period_minutes ?? 10);
+      lateMinutes = calculateLateMinutes(nowServer, scheduledStartDate, gracePeriodSnapshot);
     }
   }
 
@@ -859,6 +891,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
       employeeName: employee.fullName,
       employeeCode: employee.employeeCode,
       employeeEmail: employee.email,
+      gracePeriodMinutes: gracePeriodSnapshot,
       scheduledStart: scheduledStartSnapshot,
       scheduledEnd: scheduledEndSnapshot,
       previousIntegrityHash,
@@ -871,8 +904,8 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
          branch_id, schedule_id, work_date,
          check_in_at, check_in_lat, check_in_lng, check_in_distance_meters, check_in_is_within_geofence,
          check_in_photo_key, check_in_photo_sha256, check_in_device_info,
-         late_minutes, scheduled_start_snapshot, scheduled_end_snapshot, integrity_hash, status)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
+         late_minutes, grace_period_snapshot, scheduled_start_snapshot, scheduled_end_snapshot, integrity_hash, status)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'OPEN')`,
       [
         employee.id,
         employee.fullName,
@@ -890,6 +923,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
         photoSha256,
         input.deviceInfo ?? null,
         lateMinutes,
+        gracePeriodSnapshot,
         scheduledStartSnapshot,
         scheduledEndSnapshot,
         integrityHash,

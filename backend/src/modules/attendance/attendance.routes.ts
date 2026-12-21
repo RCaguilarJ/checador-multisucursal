@@ -184,7 +184,7 @@ attendanceRouter.get("/consultations/export", ...adminOnly, async (req: Request,
 
     const header = [
       "Fecha", "Empleado", "Código", "Correo", "Sucursal", "Entrada", "Salida",
-      "Turno desde", "Turno hasta", "Minutos trabajados", "Minutos de retraso",
+      "Turno desde", "Turno hasta", "Tolerancia (min)", "Minutos trabajados", "Minutos de retraso",
       "Minutos extra", "Huella de integridad",
     ];
     const csvCell = (value: string | number | null): string => {
@@ -204,6 +204,7 @@ attendanceRouter.get("/consultations/export", ...adminOnly, async (req: Request,
         record.checkOutTime,
         record.scheduledStartTime,
         record.scheduledEndTime,
+        record.gracePeriodMinutes,
         record.workMinutes,
         record.lateMinutes,
         record.overtimeMinutes,
