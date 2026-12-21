@@ -50,6 +50,11 @@ function isDuplicateKeyError(error: unknown): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === "ER_DUP_ENTRY";
 }
 
+function getErrorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+  return typeof error.code === "string" ? error.code : undefined;
+}
+
 export function parseEmployeeIdFilter(value: unknown): number | null {
   if (value === undefined || value === "all") return null;
   if (typeof value !== "string") {
@@ -76,8 +81,11 @@ attendanceRouter.get("/records", ...adminOnly, async (req: Request, res: Respons
 
   try {
     res.json({ records: await listAttendanceRecords(workDate) });
-  } catch {
-    console.error("[ATTENDANCE] No se pudieron cargar los registros de asistencia.");
+  } catch (error) {
+    console.error("[ATTENDANCE] No se pudieron cargar los registros de asistencia.", {
+      name: error instanceof Error ? error.name : typeof error,
+      code: getErrorCode(error),
+    });
     res.status(500).json({ message: "No se pudieron cargar los registros de asistencia." });
   }
 });
@@ -144,8 +152,11 @@ attendanceRouter.get("/consultations/weekly", ...adminOnly, async (req: Request,
     const records = await listWeeklyAttendanceRecords(weekStart, employeeId);
     const scheduledShifts = await listWeeklyScheduledShifts(weekStart, employeeId, records);
     res.json({ records, scheduledShifts });
-  } catch {
-    console.error("[ATTENDANCE] No se pudo cargar la consulta semanal.");
+  } catch (error) {
+    console.error("[ATTENDANCE] No se pudo cargar la consulta semanal.", {
+      name: error instanceof Error ? error.name : typeof error,
+      code: getErrorCode(error),
+    });
     res.status(500).json({ message: "No se pudo cargar la consulta semanal." });
   }
 });
