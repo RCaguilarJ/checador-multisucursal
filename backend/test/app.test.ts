@@ -10,6 +10,7 @@ import { parseEmployeeIdFilter } from "../src/modules/attendance/attendance.rout
 import {
   calculateLateMinutes,
   calculateOvertimeMinutes,
+  selectScheduledShift,
 } from "../src/modules/attendance/attendance.service.js";
 
 const frontendIndexPath = resolve(
@@ -45,6 +46,25 @@ test("late minutes include only minutes beyond the configured grace period", () 
     ),
     484,
   );
+});
+
+test("automatically selects the active shift, next shift, or most recent shift", () => {
+  const shifts = [
+    {
+      branch: "Sucursal A",
+      startAt: new Date("2026-12-20T08:00:00Z"),
+      endAt: new Date("2026-12-20T10:00:00Z"),
+    },
+    {
+      branch: "Sucursal B",
+      startAt: new Date("2026-12-20T11:00:00Z"),
+      endAt: new Date("2026-12-20T13:00:00Z"),
+    },
+  ];
+
+  assert.equal(selectScheduledShift(shifts, new Date("2026-12-20T09:50:00Z"))?.branch, "Sucursal A");
+  assert.equal(selectScheduledShift(shifts, new Date("2026-12-20T10:15:00Z"))?.branch, "Sucursal B");
+  assert.equal(selectScheduledShift(shifts, new Date("2026-12-20T14:00:00Z"))?.branch, "Sucursal B");
 });
 
 test("overtime includes only time after the scheduled end", () => {

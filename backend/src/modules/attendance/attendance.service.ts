@@ -161,6 +161,22 @@ export function calculateLateMinutes(
     : 0;
 }
 
+export function selectScheduledShift<T extends { startAt: Date; endAt: Date }>(
+  candidates: T[],
+  now: Date,
+): T | undefined {
+  const active = candidates
+    .filter((candidate) => candidate.startAt <= now && now <= candidate.endAt)
+    .sort((a, b) => a.endAt.getTime() - b.endAt.getTime());
+  const upcoming = candidates
+    .filter((candidate) => candidate.startAt > now)
+    .sort((a, b) => a.startAt.getTime() - b.startAt.getTime());
+  const previous = candidates
+    .filter((candidate) => candidate.endAt < now)
+    .sort((a, b) => b.endAt.getTime() - a.endAt.getTime());
+  return active[0] ?? upcoming[0] ?? previous[0];
+}
+
 function mapAttendanceRecord(row: RowDataPacket): AttendanceRecord {
   return {
     id: Number(row.id),
@@ -519,26 +535,43 @@ export async function listEligibleBranches(userId: number): Promise<Array<{
   longitude: number;
   geofenceRadiusMeters: number;
 }>> {
-  const [rows] = await getDbPool().query<RowDataPacket[]>(
+  const db = getDbPool();
+  const now = new Date();
+  const utcDate = now.toISOString().slice(0, 10);
+  const dateRangeStart = new Date(`${utcDate}T00:00:00Z`);
+  dateRangeStart.setUTCDate(dateRangeStart.getUTCDate() - 1);
+  const dateRangeEnd = new Date(`${utcDate}T00:00:00Z`);
+  dateRangeEnd.setUTCDate(dateRangeEnd.getUTCDate() + 1);
+  const dateFrom = dateRangeStart.toISOString().slice(0, 10);
+  const dateTo = dateRangeEnd.toISOString().slice(0, 10);
+
+  const [weeklyRows] = await db.query<RowDataPacket[]>(
     `SELECT b.id, b.name, b.latitude, b.longitude,
             b.geofence_radius_meters, b.timezone, ews.day_of_week,
+            ews.scheduled_start, ews.scheduled_end,
             DATE_FORMAT(ews.valid_from, '%Y-%m-%d') AS valid_from,
             DATE_FORMAT(ews.valid_to, '%Y-%m-%d') AS valid_to
      FROM employee_weekly_schedules ews
      INNER JOIN branches b ON b.id = ews.branch_id
      WHERE ews.user_id = ? AND b.is_active = TRUE
-     ORDER BY b.name`,
-    [userId]
+       AND ews.valid_from <= ? AND (ews.valid_to IS NULL OR ews.valid_to >= ?)
+     ORDER BY ews.scheduled_start, b.name`,
+    [userId, dateTo, dateFrom]
   );
-  const now = new Date();
-  const eligible = new Map<number, {
-    id: number;
-    name: string;
-    latitude: number;
-    longitude: number;
-    geofenceRadiusMeters: number;
-  }>();
-  for (const row of rows) {
+
+  type ScheduledBranchCandidate = {
+    branch: {
+      id: number;
+      name: string;
+      latitude: number;
+      longitude: number;
+      geofenceRadiusMeters: number;
+    };
+    startAt: Date;
+    endAt: Date;
+  };
+  const weeklyCandidates: ScheduledBranchCandidate[] = [];
+  for (const row of weeklyRows) {
     const localDate = formatDateInTimeZone(now, String(row.timezone));
     const dayOfWeek = ((new Date(`${localDate}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
     if (
@@ -546,50 +579,90 @@ export async function listEligibleBranches(userId: number): Promise<Array<{
       || localDate < String(row.valid_from)
       || (row.valid_to !== null && localDate > String(row.valid_to))
     ) continue;
-    eligible.set(Number(row.id), {
-      id: Number(row.id),
-      name: String(row.name),
-      latitude: Number(row.latitude),
-      longitude: Number(row.longitude),
-      geofenceRadiusMeters: Number(row.geofence_radius_meters),
+
+    const startTime = String(row.scheduled_start);
+    const endTime = String(row.scheduled_end);
+    const startFields = new Date(`${localDate}T${startTime}Z`);
+    const endDate = endTime <= startTime
+      ? (() => {
+          const date = new Date(`${localDate}T00:00:00Z`);
+          date.setUTCDate(date.getUTCDate() + 1);
+          return date.toISOString().slice(0, 10);
+        })()
+      : localDate;
+    const endFields = new Date(`${endDate}T${endTime}Z`);
+    if (Number.isNaN(startFields.getTime()) || Number.isNaN(endFields.getTime())) {
+      throw new Error("El horario semanal guardado no es válido.");
+    }
+    weeklyCandidates.push({
+      branch: {
+        id: Number(row.id),
+        name: String(row.name),
+        latitude: Number(row.latitude),
+        longitude: Number(row.longitude),
+        geofenceRadiusMeters: Number(row.geofence_radius_meters),
+      },
+      startAt: interpretUtcFieldsInTimeZone(startFields, String(row.timezone)),
+      endAt: interpretUtcFieldsInTimeZone(endFields, String(row.timezone)),
     });
   }
-  const [dailyRows] = await getDbPool().query<RowDataPacket[]>(
+
+  const [dailyRows] = await db.query<RowDataPacket[]>(
     `SELECT DISTINCT b.id, b.name, b.latitude, b.longitude,
             b.geofence_radius_meters, b.timezone,
-            DATE_FORMAT(es.work_date, '%Y-%m-%d') AS work_date
+            DATE_FORMAT(es.work_date, '%Y-%m-%d') AS work_date,
+            DATE_FORMAT(es.scheduled_start, '%Y-%m-%d %H:%i:%s') AS scheduled_start,
+            DATE_FORMAT(es.scheduled_end, '%Y-%m-%d %H:%i:%s') AS scheduled_end
      FROM employee_schedules es
      INNER JOIN branches b ON b.id = es.branch_id
-     WHERE es.user_id = ? AND es.is_day_off = FALSE AND b.is_active = TRUE`,
-    [userId]
+     WHERE es.user_id = ? AND es.work_date BETWEEN ? AND ?
+       AND es.is_day_off = FALSE AND b.is_active = TRUE`,
+    [userId, dateFrom, dateTo]
   );
+  const dailyCandidates: ScheduledBranchCandidate[] = [];
   for (const row of dailyRows) {
     if (formatDateInTimeZone(now, String(row.timezone)) !== String(row.work_date)) continue;
-    eligible.set(Number(row.id), {
-      id: Number(row.id),
-      name: String(row.name),
-      latitude: Number(row.latitude),
-      longitude: Number(row.longitude),
-      geofenceRadiusMeters: Number(row.geofence_radius_meters),
+    const startFields = parseLocalDatabaseDateTime(row.scheduled_start);
+    const endFields = parseLocalDatabaseDateTime(row.scheduled_end);
+    if (!startFields || !endFields) {
+      throw new Error("El horario diario guardado no es válido.");
+    }
+    dailyCandidates.push({
+      branch: {
+        id: Number(row.id),
+        name: String(row.name),
+        latitude: Number(row.latitude),
+        longitude: Number(row.longitude),
+        geofenceRadiusMeters: Number(row.geofence_radius_meters),
+      },
+      startAt: interpretUtcFieldsInTimeZone(startFields, String(row.timezone)),
+      endAt: interpretUtcFieldsInTimeZone(endFields, String(row.timezone)),
     });
   }
-  const [openRows] = await getDbPool().query<RowDataPacket[]>(
-    `SELECT DISTINCT b.id, b.name, b.latitude, b.longitude, b.geofence_radius_meters
+
+  const [openRows] = await db.query<RowDataPacket[]>(
+    `SELECT b.id, b.name, b.latitude, b.longitude, b.geofence_radius_meters
      FROM attendance_logs al
      INNER JOIN branches b ON b.id = al.branch_id
-     WHERE al.user_id = ? AND al.check_out_at IS NULL`,
+     WHERE al.user_id = ? AND al.check_out_at IS NULL
+     ORDER BY al.id DESC
+     LIMIT 1`,
     [userId]
   );
-  for (const row of openRows) {
-    eligible.set(Number(row.id), {
+  if (openRows[0]) {
+    const row = openRows[0];
+    return [{
       id: Number(row.id),
       name: String(row.name),
       latitude: Number(row.latitude),
       longitude: Number(row.longitude),
       geofenceRadiusMeters: Number(row.geofence_radius_meters),
-    });
+    }];
   }
-  return [...eligible.values()].sort((a, b) => a.name.localeCompare(b.name));
+
+  const candidates = dailyCandidates.length > 0 ? dailyCandidates : weeklyCandidates;
+  const selected = selectScheduledShift(candidates, now);
+  return selected ? [selected.branch] : [];
 }
 
 export async function resolveAttendancePhotoPath(
@@ -723,6 +796,15 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
     );
   }
 
+  if (
+    employee.role === "EMPLOYEE"
+    && !(await listEligibleBranches(employee.id)).some((branch) => branch.id === input.branchId)
+  ) {
+    throw new AttendanceValidationError(
+      "No tienes asignado un turno para fichar en esta sucursal hoy. Actualiza la pantalla o contacta a Administración."
+    );
+  }
+
   if (!Number.isFinite(input.latitude) || Math.abs(input.latitude) > 90 ||
       !Number.isFinite(input.longitude) || Math.abs(input.longitude) > 180) {
     throw new Error("Las coordenadas GPS están fuera de rango.");
@@ -781,8 +863,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
      FROM employee_schedules es
      LEFT JOIN shift_templates st ON es.shift_template_id = st.id
      WHERE es.user_id = ? AND es.branch_id = ? AND es.work_date = ? AND es.is_day_off = FALSE
-     ORDER BY es.scheduled_start
-     LIMIT 1`,
+     ORDER BY es.scheduled_start`,
     [employee.id, branch.id, workDate]
   );
 
@@ -793,18 +874,25 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
   let scheduledEndSnapshot: string | null = null;
 
   if (schedRows.length > 0) {
-    const schedule = schedRows[0]!;
+    const candidates = schedRows.map((schedule) => {
+      const startFields = parseLocalDatabaseDateTime(schedule.scheduled_start);
+      const endFields = parseLocalDatabaseDateTime(schedule.scheduled_end);
+      if (!startFields || !endFields) {
+        throw new Error("El horario diario guardado no es válido.");
+      }
+      return {
+        schedule,
+        startAt: interpretUtcFieldsInTimeZone(startFields, branch.timezone),
+        endAt: interpretUtcFieldsInTimeZone(endFields, branch.timezone),
+      };
+    });
+    const candidate = selectScheduledShift(candidates, nowServer)!;
+    const schedule = candidate.schedule;
     scheduleId = Number(schedule.id);
     const graceMinutes = Number(schedule.grace_period_minutes ?? 10);
     gracePeriodSnapshot = graceMinutes;
-    const scheduledStartDate = interpretUtcFieldsInTimeZone(
-      new Date(schedule.scheduled_start),
-      branch.timezone,
-    );
-    const scheduledEndDate = interpretUtcFieldsInTimeZone(
-      new Date(schedule.scheduled_end),
-      branch.timezone,
-    );
+    const scheduledStartDate = candidate.startAt;
+    const scheduledEndDate = candidate.endAt;
     scheduledStartSnapshot = formatDateTimeInTimeZone(scheduledStartDate, branch.timezone);
     scheduledEndSnapshot = formatDateTimeInTimeZone(scheduledEndDate, branch.timezone);
     lateMinutes = calculateLateMinutes(nowServer, scheduledStartDate, graceMinutes);
@@ -838,18 +926,14 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
         const scheduledEndDate = interpretUtcFieldsInTimeZone(scheduledEndFields, branch.timezone);
         return {
           schedule,
-          scheduledStartDate,
-          scheduledEndDate,
-          distanceFromStart: Math.abs(nowServer.getTime() - scheduledStartDate.getTime()),
+          startAt: scheduledStartDate,
+          endAt: scheduledEndDate,
         };
       });
-      const scheduleCandidate = candidates
-        .filter((candidate) => nowServer.getTime() <= candidate.scheduledEndDate.getTime())
-        .sort((a, b) => a.distanceFromStart - b.distanceFromStart)[0]
-        ?? candidates.sort((a, b) => a.distanceFromStart - b.distanceFromStart)[0]!;
+      const scheduleCandidate = selectScheduledShift(candidates, nowServer)!;
       const schedule = scheduleCandidate.schedule;
-      const scheduledStartDate = scheduleCandidate.scheduledStartDate;
-      const scheduledEndDate = scheduleCandidate.scheduledEndDate;
+      const scheduledStartDate = scheduleCandidate.startAt;
+      const scheduledEndDate = scheduleCandidate.endAt;
       scheduledStartSnapshot = formatDateTimeInTimeZone(scheduledStartDate, branch.timezone);
       scheduledEndSnapshot = formatDateTimeInTimeZone(scheduledEndDate, branch.timezone);
       gracePeriodSnapshot = Number(schedule.grace_period_minutes ?? 10);

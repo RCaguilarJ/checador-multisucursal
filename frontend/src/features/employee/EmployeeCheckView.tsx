@@ -13,6 +13,19 @@ export interface BranchOption {
 
 const DEFAULT_BRANCHES: BranchOption[] = [];
 
+function isBranchOption(value: unknown): value is BranchOption {
+  if (typeof value !== "object" || value === null) return false;
+  const branch = value as Record<string, unknown>;
+  return Number.isInteger(branch.id)
+    && typeof branch.name === "string"
+    && typeof branch.latitude === "number"
+    && Number.isFinite(branch.latitude)
+    && typeof branch.longitude === "number"
+    && Number.isFinite(branch.longitude)
+    && typeof branch.geofenceRadiusMeters === "number"
+    && Number.isFinite(branch.geofenceRadiusMeters);
+}
+
 function estimateDistanceMeters(
   lat1: number,
   lon1: number,
@@ -36,9 +49,10 @@ export function EmployeeCheckView({
   user: { id: number; fullName: string; employeeCode: string; branchId: number | null; privacyNoticeAccepted: boolean };
   onLogout: () => void;
 }) {
-  const [selectedBranchId, setSelectedBranchId] = useState<number>(user.branchId ?? 0);
   const [branches, setBranches] = useState<BranchOption[]>(DEFAULT_BRANCHES);
+  const [branchesLoading, setBranchesLoading] = useState(true);
   const [branchesError, setBranchesError] = useState("");
+  const [branchesRetryCount, setBranchesRetryCount] = useState(0);
   const [privacyAccepted, setPrivacyAccepted] = useState(user.privacyNoticeAccepted);
   const [privacyChecked, setPrivacyChecked] = useState(false);
   const [privacySubmitting, setPrivacySubmitting] = useState(false);
@@ -58,7 +72,7 @@ export function EmployeeCheckView({
   const stopCamera = camera.stopCamera;
   const refreshLocation = geo.refreshLocation;
 
-  const selectedBranch = branches.find((branch) => branch.id === selectedBranchId) || branches[0];
+  const selectedBranch = branches[0];
 
   useEffect(() => {
     if (privacyAccepted) {
@@ -91,17 +105,53 @@ export function EmployeeCheckView({
 
   useEffect(() => {
     const token = localStorage.getItem("token") || "";
-    fetch(apiEndpoint("/api/v1/attendance/eligible-branches"), {
+    const controller = new AbortController();
+    let disposed = false;
+    const timeoutId = window.setTimeout(() => controller.abort(), 15000);
+    setBranchesLoading(true);
+    setBranchesError("");
+
+    void Promise.resolve().then(() => fetch(apiEndpoint("/api/v1/attendance/eligible-branches"), {
       headers: { Authorization: `Bearer ${token}` },
-    }).then(response => response.json().then(data => ({ response, data }))).then(({ response, data }) => {
-      if (!response.ok) throw new Error(data.message || "No se han podido cargar tus sucursales programadas.");
-      if (!Array.isArray(data.branches)) throw new Error("La respuesta de sucursales no es válida.");
-      setBranches(data.branches);
-      setSelectedBranchId((current) => data.branches.some((branch: BranchOption) => branch.id === current)
-        ? current
-        : data.branches[0]?.id ?? 0);
-    }).catch((error: unknown) => setBranchesError(error instanceof Error ? error.message : "No se han podido cargar las sucursales."));
-  }, []);
+      signal: controller.signal,
+    })).then(async (response) => {
+      const data: unknown = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        if (response.status === 401) throw new Error("Tu sesión expiró. Inicia sesión de nuevo.");
+        if (response.status === 403) throw new Error("Tu cuenta no tiene acceso a las sucursales programadas. Contacta a Administración.");
+        if (response.status >= 500) throw new Error("El servidor no pudo consultar tus sucursales. Intenta de nuevo; si continúa, contacta a Administración.");
+        const message = typeof data === "object" && data !== null && "message" in data && typeof data.message === "string"
+          ? data.message
+          : "No se pudieron consultar tus sucursales.";
+        throw new Error(message);
+      }
+      if (typeof data !== "object" || data === null || !("branches" in data) || !Array.isArray(data.branches)) {
+        throw new Error("El servidor devolvió una respuesta de sucursales no válida.");
+      }
+      const eligibleBranches: unknown[] = data.branches;
+      if (!eligibleBranches.every(isBranchOption)) {
+        throw new Error("El servidor devolvió datos de sucursal no válidos.");
+      }
+      setBranches(eligibleBranches);
+    }).catch((error: unknown) => {
+      if (disposed) return;
+      if (controller.signal.aborted) {
+        setBranchesError("La consulta de sucursales tardó demasiado. Intenta de nuevo.");
+      } else if (error instanceof TypeError) {
+        setBranchesError("No se pudo conectar con el servidor. Verifica tu conexión e inténtalo de nuevo.");
+      } else {
+        setBranchesError(error instanceof Error ? error.message : "No se pudieron consultar tus sucursales.");
+      }
+    }).finally(() => {
+      if (!disposed) setBranchesLoading(false);
+    });
+
+    return () => {
+      disposed = true;
+      window.clearTimeout(timeoutId);
+      controller.abort();
+    };
+  }, [branchesRetryCount]);
 
   const distanceMeters = geo.position && selectedBranch
     ? estimateDistanceMeters(
@@ -155,7 +205,7 @@ export function EmployeeCheckView({
       }
 
       const formData = new FormData();
-      formData.append("branchId", String(user.branchId ?? selectedBranch.id));
+      formData.append("branchId", String(selectedBranch.id));
       formData.append("latitude", String(currentGeo.latitude));
       formData.append("longitude", String(currentGeo.longitude));
       formData.append("accuracyMeters", String(currentGeo.accuracyMeters));
@@ -190,6 +240,7 @@ export function EmployeeCheckView({
           action === "check-in" ? "Entrada" : "Salida"
         } registrada. Hora del servidor: ${data.serverTime ?? "correcta"}${integritySuffix}`,
       });
+      setBranchesRetryCount((count) => count + 1);
       void camera.startCamera();
     } catch (err) {
       setFeedback({
@@ -211,28 +262,43 @@ export function EmployeeCheckView({
           <p className="text-xs text-slate-400">Empleado</p>
           <h2 className="text-base font-bold text-white">{user.fullName} · {user.employeeCode}</h2>
         </div>
-        <select
-          value={selectedBranchId}
-          onChange={(e) => setSelectedBranchId(Number(e.target.value))}
-          disabled={branches.length === 0}
-          className="bg-slate-950 border border-slate-700 rounded-lg px-2.5 py-1.5 text-xs text-slate-200"
-        >
-          {branches.length === 0 && <option value={0}>No hay turnos disponibles</option>}
-          {branches.map((branch) => (
-            <option key={branch.id} value={branch.id}>
-              {branch.name}
-            </option>
-          ))}
-        </select>
+        <div className="min-w-0 text-right">
+          <p className="text-xs text-slate-400">Sucursal asignada</p>
+          <p className="max-w-40 truncate text-sm font-semibold text-slate-200">
+            {branchesLoading ? "Cargando…" : selectedBranch?.name ?? (branchesError ? "No disponible" : "Sin turno hoy")}
+          </p>
+        </div>
       </div>
 
       {/* Estado de ubicación y zona de fichaje */}
       <div className="p-3.5 rounded-xl bg-slate-950 border border-slate-800 flex items-center justify-between gap-2">
         <div>
           <p className="text-xs text-slate-400">
-            {selectedBranch ? `Zona de fichaje · ${selectedBranch.name} (radio: ${selectedBranch.geofenceRadiusMeters} m)` : "Cargando sucursales…"}
+            {branchesLoading
+              ? "Cargando tus sucursales programadas…"
+              : selectedBranch
+                ? `Zona de fichaje · ${selectedBranch.name} (radio: ${selectedBranch.geofenceRadiusMeters} m)`
+                : branchesError
+                  ? "No se pudieron consultar tus sucursales."
+                  : "No tienes una sucursal programada para hoy."}
           </p>
-          {branchesError && <p className="text-xs text-rose-400">{branchesError}</p>}
+          {branchesError && (
+            <div className="mt-1">
+              <p role="alert" className="text-xs text-rose-400">{branchesError}</p>
+              <button
+                type="button"
+                onClick={() => setBranchesRetryCount((count) => count + 1)}
+                className="mt-1 text-xs text-emerald-400 underline"
+              >
+                Reintentar consulta
+              </button>
+            </div>
+          )}
+          {!branchesLoading && !branchesError && branches.length === 0 && (
+            <p className="text-xs text-amber-300">
+              Revisa con Administración que tengas un turno activo asignado para el día de hoy.
+            </p>
+          )}
           {geo.status === "locating" && (
             <p className="text-sm font-medium text-amber-300">Obteniendo ubicación…</p>
           )}
@@ -331,7 +397,7 @@ export function EmployeeCheckView({
       <div className="grid grid-cols-2 gap-3 pt-1">
         <button
           type="button"
-          disabled={processingAttendance || !privacyAccepted}
+          disabled={processingAttendance || !privacyAccepted || branchesLoading || !selectedBranch || Boolean(branchesError)}
           onClick={() => void handleAttendanceSubmit("check-in")}
           className="py-3 px-4 rounded-xl bg-emerald-500 hover:bg-emerald-400 disabled:opacity-50 text-slate-950 font-bold text-sm transition cursor-pointer"
         >
@@ -339,7 +405,7 @@ export function EmployeeCheckView({
         </button>
         <button
           type="button"
-          disabled={processingAttendance || !privacyAccepted}
+          disabled={processingAttendance || !privacyAccepted || branchesLoading || !selectedBranch || Boolean(branchesError)}
           onClick={() => void handleAttendanceSubmit("check-out")}
           className="py-3 px-4 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold text-sm border border-red-500 transition cursor-pointer"
         >

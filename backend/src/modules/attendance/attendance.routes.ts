@@ -93,8 +93,11 @@ attendanceRouter.get("/records", ...adminOnly, async (req: Request, res: Respons
 attendanceRouter.get("/eligible-branches", requireAuth, allowRoles("EMPLOYEE"), async (req, res) => {
   try {
     res.json({ branches: await listEligibleBranches(req.authUser!.id) });
-  } catch {
-    console.error("[ATTENDANCE] No se pudieron cargar las sucursales programadas.");
+  } catch (error) {
+    console.error("[ATTENDANCE] No se pudieron cargar las sucursales programadas.", {
+      name: error instanceof Error ? error.name : typeof error,
+      code: getErrorCode(error),
+    });
     res.status(500).json({ message: "No se pudieron cargar tus sucursales programadas." });
   }
 });
