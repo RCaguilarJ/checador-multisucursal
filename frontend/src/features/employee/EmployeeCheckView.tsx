@@ -341,7 +341,7 @@ export function EmployeeCheckView({
           type="button"
           disabled={processingAttendance || !privacyAccepted}
           onClick={() => void handleAttendanceSubmit("check-out")}
-          className="py-3 px-4 rounded-xl bg-slate-800 hover:bg-slate-700 disabled:opacity-50 text-white font-semibold text-sm border border-slate-700 transition cursor-pointer"
+          className="py-3 px-4 rounded-xl bg-red-600 hover:bg-red-500 disabled:opacity-50 text-white font-semibold text-sm border border-red-500 transition cursor-pointer"
         >
           {processingAttendance && submittingType === null ? "Validando ubicación…" : submittingType === "check-out" ? "Enviando…" : "Registrar salida"}
         </button>

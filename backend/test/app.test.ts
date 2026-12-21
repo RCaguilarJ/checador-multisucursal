@@ -7,6 +7,10 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import app from "../src/app.js";
 import { parseEmployeeIdFilter } from "../src/modules/attendance/attendance.routes.js";
+import {
+  calculateLateMinutes,
+  calculateOvertimeMinutes,
+} from "../src/modules/attendance/attendance.service.js";
 
 const frontendIndexPath = resolve(
   dirname(fileURLToPath(import.meta.url)),
@@ -18,6 +22,28 @@ test("attendance weekly filter accepts all employees or a specific employee id",
   assert.equal(parseEmployeeIdFilter(undefined), null);
   assert.equal(parseEmployeeIdFilter("42"), 42);
   assert.throws(() => parseEmployeeIdFilter("invalid"), /El empleado consultado no es válido/);
+});
+
+test("late minutes include only minutes beyond the configured grace period", () => {
+  const scheduled = new Date("2026-12-20T14:00:00Z");
+  assert.equal(calculateLateMinutes(new Date("2026-12-20T14:09:59Z"), scheduled, 10), 0);
+  assert.equal(calculateLateMinutes(new Date("2026-12-20T14:10:00Z"), scheduled, 10), 0);
+  assert.equal(calculateLateMinutes(new Date("2026-12-20T14:20:00Z"), scheduled, 10), 10);
+});
+
+test("overtime includes only time after the scheduled end", () => {
+  assert.equal(
+    calculateOvertimeMinutes("2026-12-20 14:42:00", "2026-12-20 16:00:00"),
+    0,
+  );
+  assert.equal(
+    calculateOvertimeMinutes("2026-12-20 16:26:00", "2026-12-20 14:40:00"),
+    106,
+  );
+  assert.equal(
+    calculateOvertimeMinutes(null, "2026-12-20 16:00:00"),
+    null,
+  );
 });
 
 test("root and frontend routes serve the built React index", async (t) => {

@@ -103,6 +103,8 @@ const attendanceRecordSelect = `SELECT al.id,
          WHEN al.check_out_at IS NULL OR COALESCE(al.scheduled_end_snapshot, es.scheduled_end) IS NULL THEN NULL
          ELSE GREATEST(TIMESTAMPDIFF(MINUTE, COALESCE(al.scheduled_end_snapshot, es.scheduled_end), al.check_out_at), 0)
        END AS overtime_minutes,
+       DATE_FORMAT(al.check_out_at, '%Y-%m-%d %H:%i:%s') AS check_out_datetime,
+       DATE_FORMAT(COALESCE(al.scheduled_end_snapshot, es.scheduled_end), '%Y-%m-%d %H:%i:%s') AS scheduled_end_datetime,
        al.integrity_hash,
        al.check_in_photo_key,
        al.check_out_photo_key`;
@@ -111,6 +113,41 @@ const attendanceRecordJoins = `FROM attendance_logs al
      INNER JOIN users u ON u.id = al.user_id
      INNER JOIN branches b ON b.id = al.branch_id
      LEFT JOIN employee_schedules es ON es.id = al.schedule_id`;
+
+function parseLocalDatabaseDateTime(value: unknown): Date | null {
+  if (typeof value !== "string") return null;
+  const match = /^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2}):(\d{2})$/.exec(value);
+  if (!match) return null;
+  const [, year, month, day, hour, minute, second] = match;
+  const parsed = new Date(Date.UTC(
+    Number(year),
+    Number(month) - 1,
+    Number(day),
+    Number(hour),
+    Number(minute),
+    Number(second),
+  ));
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
+}
+
+export function calculateOvertimeMinutes(checkOutValue: unknown, scheduledEndValue: unknown): number | null {
+  if (checkOutValue === null || typeof checkOutValue === "undefined") return null;
+  const checkOut = parseLocalDatabaseDateTime(checkOutValue);
+  const scheduledEnd = parseLocalDatabaseDateTime(scheduledEndValue);
+  if (!checkOut || !scheduledEnd) return null;
+  return Math.max(0, Math.floor((checkOut.getTime() - scheduledEnd.getTime()) / 60_000));
+}
+
+export function calculateLateMinutes(
+  checkInTime: Date,
+  scheduledStartTime: Date,
+  gracePeriodMinutes: number,
+): number {
+  const elapsedMinutes = Math.floor((checkInTime.getTime() - scheduledStartTime.getTime()) / 60_000);
+  return elapsedMinutes > gracePeriodMinutes
+    ? elapsedMinutes - gracePeriodMinutes
+    : 0;
+}
 
 function mapAttendanceRecord(row: RowDataPacket): AttendanceRecord {
   return {
@@ -130,7 +167,7 @@ function mapAttendanceRecord(row: RowDataPacket): AttendanceRecord {
     workMinutes: row.work_minutes === null ? null : Number(row.work_minutes),
     scheduledStartTime: row.scheduled_start_time === null ? null : String(row.scheduled_start_time),
     scheduledEndTime: row.scheduled_end_time === null ? null : String(row.scheduled_end_time),
-    overtimeMinutes: row.overtime_minutes === null ? null : Number(row.overtime_minutes),
+    overtimeMinutes: calculateOvertimeMinutes(row.check_out_datetime, row.scheduled_end_datetime),
     integrityHash: String(row.integrity_hash),
     hasCheckInPhoto: typeof row.check_in_photo_key === "string" && row.check_in_photo_key.length > 0,
     hasCheckOutPhoto: typeof row.check_out_photo_key === "string" && row.check_out_photo_key.length > 0,
@@ -735,12 +772,7 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
     );
     scheduledStartSnapshot = formatDateTimeInTimeZone(scheduledStartDate, branch.timezone);
     scheduledEndSnapshot = formatDateTimeInTimeZone(scheduledEndDate, branch.timezone);
-    const diffMinutes = Math.floor(
-      (nowServer.getTime() - scheduledStartDate.getTime()) / 60_000
-    );
-    if (diffMinutes > graceMinutes) {
-      lateMinutes = diffMinutes - graceMinutes;
-    }
+    lateMinutes = calculateLateMinutes(nowServer, scheduledStartDate, graceMinutes);
   } else {
     const dayOfWeek = ((new Date(`${workDate}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
     const [weeklyScheduleRows] = await db.query<RowDataPacket[]>(
@@ -785,12 +817,11 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
       const scheduledEndDate = scheduleCandidate.scheduledEndDate;
       scheduledStartSnapshot = formatDateTimeInTimeZone(scheduledStartDate, branch.timezone);
       scheduledEndSnapshot = formatDateTimeInTimeZone(scheduledEndDate, branch.timezone);
-      const diffMinutes = Math.floor(
-        (nowServer.getTime() - scheduledStartDate.getTime()) / 60_000
+      lateMinutes = calculateLateMinutes(
+        nowServer,
+        scheduledStartDate,
+        Number(schedule.grace_period_minutes ?? 10),
       );
-      if (diffMinutes > Number(schedule.grace_period_minutes ?? 10)) {
-        lateMinutes = diffMinutes - Number(schedule.grace_period_minutes ?? 10);
-      }
     }
   }
 
