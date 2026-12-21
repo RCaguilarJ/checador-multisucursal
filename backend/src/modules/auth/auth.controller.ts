@@ -196,12 +196,27 @@ function parseManagedUser(body: Record<string, unknown>): ManagedUserInput {
           };
         })
       : [],
+    dateSchedules: Array.isArray(body.dateSchedules)
+      ? body.dateSchedules.map((value) => {
+          const schedule = typeof value === "object" && value !== null
+            ? value as Record<string, unknown>
+            : {};
+          return {
+            branchId: Number(schedule.branchId),
+            workDate: typeof schedule.workDate === "string" ? schedule.workDate : "",
+            shiftName: typeof schedule.shiftName === "string" ? schedule.shiftName : "",
+            scheduledStartTime: typeof schedule.scheduledStartTime === "string" ? schedule.scheduledStartTime : "",
+            scheduledEndTime: typeof schedule.scheduledEndTime === "string" ? schedule.scheduledEndTime : "",
+            gracePeriodMinutes: Number(schedule.gracePeriodMinutes),
+          };
+        })
+      : [],
   };
 }
 
 function sendUserError(res: Response, error: unknown): void {
   const message = error instanceof Error ? error.message : "No se ha podido guardar la cuenta.";
-  if (/no puedes|no existe|no se puede|obligatorios|válid|contraseña|PIN|selecciona|centro de trabajo|turno|horario|traslapar|sucursal/i.test(message)) {
+  if (/no puedes|no existe|no se puede|obligatorios|válid|contraseña|PIN|selecciona|centro de trabajo|turno|horario|traslapar|sucursal|fecha/i.test(message)) {
     res.status(400).json({ message });
     return;
   }

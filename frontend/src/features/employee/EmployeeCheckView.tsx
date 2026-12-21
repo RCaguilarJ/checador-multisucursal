@@ -299,6 +299,16 @@ export function EmployeeCheckView({
               Revisa con Administración que tengas un turno activo asignado para el día de hoy.
             </p>
           )}
+          {!branchesError && (
+            <button
+              type="button"
+              disabled={branchesLoading}
+              onClick={() => setBranchesRetryCount((count) => count + 1)}
+              className="mt-1 text-xs text-emerald-400 underline disabled:opacity-50"
+            >
+              Actualizar turno asignado
+            </button>
+          )}
           {geo.status === "locating" && (
             <p className="text-sm font-medium text-amber-300">Obteniendo ubicación…</p>
           )}

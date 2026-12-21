@@ -250,7 +250,7 @@ export async function listWeeklyScheduledShifts(
     : [weekEndDate, weekStart, employeeId];
   const [rows] = await getDbPool().query<RowDataPacket[]>(
     `SELECT ews.id,
-            ews.user_id,
+            ews.user_id AS employee_id,
             ews.branch_id,
             u.full_name AS employee_name,
             u.employee_code,
@@ -278,15 +278,88 @@ export async function listWeeklyScheduledShifts(
       .filter((record) => record.scheduledStartTime)
       .map((record) => `${record.employeeId}:${record.branchId}:${record.workDate}:${record.scheduledStartTime}`)
   );
+  const [dateRows] = await getDbPool().query<RowDataPacket[]>(
+    `SELECT es.user_id AS employee_id,
+            es.branch_id,
+            COALESCE(es.employee_name_snapshot, u.full_name) AS employee_name,
+            COALESCE(es.employee_code_snapshot, u.employee_code) AS employee_code,
+            COALESCE(es.employee_email_snapshot, u.email, '') AS email,
+            b.name AS branch_name,
+            b.timezone,
+            DATE_FORMAT(es.work_date, '%Y-%m-%d') AS work_date,
+            COALESCE(st.name, 'Turno extraordinario') AS shift_name,
+            DATE_FORMAT(es.scheduled_start, '%H:%i') AS scheduled_start,
+            DATE_FORMAT(es.scheduled_end, '%H:%i') AS scheduled_end
+     FROM employee_schedules es
+     INNER JOIN users u ON u.id = es.user_id
+     INNER JOIN branches b ON b.id = es.branch_id
+     LEFT JOIN shift_templates st ON st.id = es.shift_template_id
+     WHERE es.work_date BETWEEN ? AND ?
+       AND es.is_day_off = FALSE
+       AND u.role = 'EMPLOYEE'${employeeFilter}
+     ORDER BY es.work_date, es.scheduled_start`,
+    employeeId === null
+      ? [weekStart, weekEndDate]
+      : [weekStart, weekEndDate, employeeId]
+  );
   const now = new Date();
   const scheduledShifts: ScheduledShiftRecord[] = [];
-  for (const row of rows) {
-    const employeeIdForRow = Number(row.user_id);
-    const validFrom = String(row.valid_from);
-    const validTo = row.valid_to === null ? null : String(row.valid_to);
+  const scheduledShiftKeys = new Set<string>();
+  const addScheduledShift = (
+    row: RowDataPacket,
+    workDate: string,
+    scheduledStartTime: string,
+    scheduledEndTime: string,
+  ) => {
+    const employeeIdForRow = Number(row.employee_id);
+    const branchId = Number(row.branch_id);
+    const shiftKey = `${employeeIdForRow}:${branchId}:${workDate}:${scheduledStartTime}`;
+    if (recordedShifts.has(shiftKey) || scheduledShiftKeys.has(shiftKey)) return;
+    scheduledShiftKeys.add(shiftKey);
+
     const timeZone = String(row.timezone);
     const todayInBranch = formatDateInTimeZone(now, timeZone);
     const currentDateTimeInBranch = formatDateTimeInTimeZone(now, timeZone);
+    const scheduledEndDate = scheduledEndTime <= scheduledStartTime
+      ? (() => {
+          const nextDate = new Date(`${workDate}T00:00:00Z`);
+          nextDate.setUTCDate(nextDate.getUTCDate() + 1);
+          return nextDate.toISOString().slice(0, 10);
+        })()
+      : workDate;
+    const scheduledEndDateTime = `${scheduledEndDate} ${scheduledEndTime}:00`;
+    const status: ScheduledShiftRecord["status"] = scheduledEndDateTime < currentDateTimeInBranch
+      ? "MISSING"
+      : workDate <= todayInBranch
+        ? "PENDING"
+        : "UPCOMING";
+    scheduledShifts.push({
+      employeeId: employeeIdForRow,
+      branchId,
+      shiftName: String(row.shift_name),
+      workDate,
+      employeeName: String(row.employee_name),
+      employeeCode: String(row.employee_code),
+      email: String(row.email ?? ""),
+      branchName: String(row.branch_name),
+      scheduledStartTime,
+      scheduledEndTime,
+      status,
+    });
+  };
+
+  for (const row of dateRows) {
+    addScheduledShift(
+      row,
+      String(row.work_date),
+      String(row.scheduled_start),
+      String(row.scheduled_end),
+    );
+  }
+
+  for (const row of rows) {
+    const validFrom = String(row.valid_from);
+    const validTo = row.valid_to === null ? null : String(row.valid_to);
     for (let offset = 0; offset < 7; offset += 1) {
       const date = new Date(`${weekStart}T00:00:00Z`);
       date.setUTCDate(date.getUTCDate() + offset);
@@ -296,39 +369,16 @@ export async function listWeeklyScheduledShifts(
         dayOfWeek !== Number(row.day_of_week)
         || workDate < validFrom
         || (validTo !== null && workDate > validTo)
-        || recordedShifts.has(`${employeeIdForRow}:${Number(row.branch_id)}:${workDate}:${String(row.scheduled_start)}`)
       ) {
         continue;
       }
 
-      const scheduledStartTime = String(row.scheduled_start);
-      const scheduledEndTime = String(row.scheduled_end);
-      const scheduledEndDate = scheduledEndTime <= scheduledStartTime
-        ? (() => {
-            const nextDate = new Date(`${workDate}T00:00:00Z`);
-            nextDate.setUTCDate(nextDate.getUTCDate() + 1);
-            return nextDate.toISOString().slice(0, 10);
-          })()
-        : workDate;
-      const scheduledEndDateTime = `${scheduledEndDate} ${scheduledEndTime}:00`;
-      const status: ScheduledShiftRecord["status"] = scheduledEndDateTime < currentDateTimeInBranch
-        ? "MISSING"
-        : workDate <= todayInBranch
-          ? "PENDING"
-          : "UPCOMING";
-      scheduledShifts.push({
-        employeeId: employeeIdForRow,
-        branchId: Number(row.branch_id),
-        shiftName: String(row.shift_name),
+      addScheduledShift(
+        row,
         workDate,
-        employeeName: String(row.employee_name),
-        employeeCode: String(row.employee_code),
-        email: String(row.email ?? ""),
-        branchName: String(row.branch_name),
-        scheduledStartTime,
-        scheduledEndTime,
-        status,
-      });
+        String(row.scheduled_start),
+        String(row.scheduled_end),
+      );
     }
   }
   return scheduledShifts;
@@ -660,7 +710,7 @@ export async function listEligibleBranches(userId: number): Promise<Array<{
     }];
   }
 
-  const candidates = dailyCandidates.length > 0 ? dailyCandidates : weeklyCandidates;
+  const candidates = [...dailyCandidates, ...weeklyCandidates];
   const selected = selectScheduledShift(candidates, now);
   return selected ? [selected.branch] : [];
 }
@@ -873,72 +923,65 @@ export async function processCheckIn(input: CheckInInput): Promise<CheckInResult
   let scheduledStartSnapshot: string | null = null;
   let scheduledEndSnapshot: string | null = null;
 
-  if (schedRows.length > 0) {
-    const candidates = schedRows.map((schedule) => {
-      const startFields = parseLocalDatabaseDateTime(schedule.scheduled_start);
-      const endFields = parseLocalDatabaseDateTime(schedule.scheduled_end);
-      if (!startFields || !endFields) {
-        throw new Error("El horario diario guardado no es válido.");
-      }
-      return {
-        schedule,
-        startAt: interpretUtcFieldsInTimeZone(startFields, branch.timezone),
-        endAt: interpretUtcFieldsInTimeZone(endFields, branch.timezone),
-      };
-    });
-    const candidate = selectScheduledShift(candidates, nowServer)!;
-    const schedule = candidate.schedule;
-    scheduleId = Number(schedule.id);
-    const graceMinutes = Number(schedule.grace_period_minutes ?? 10);
-    gracePeriodSnapshot = graceMinutes;
-    const scheduledStartDate = candidate.startAt;
-    const scheduledEndDate = candidate.endAt;
-    scheduledStartSnapshot = formatDateTimeInTimeZone(scheduledStartDate, branch.timezone);
-    scheduledEndSnapshot = formatDateTimeInTimeZone(scheduledEndDate, branch.timezone);
-    lateMinutes = calculateLateMinutes(nowServer, scheduledStartDate, graceMinutes);
-  } else {
-    const dayOfWeek = ((new Date(`${workDate}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
-    const [weeklyScheduleRows] = await db.query<RowDataPacket[]>(
-      `SELECT scheduled_start, scheduled_end, grace_period_minutes
-       FROM employee_weekly_schedules
-       WHERE user_id = ? AND branch_id = ? AND day_of_week = ?
-         AND valid_from <= ? AND (valid_to IS NULL OR valid_to >= ?)
-       ORDER BY scheduled_start, valid_from DESC, id DESC`,
-      [employee.id, branch.id, dayOfWeek, workDate, workDate]
-    );
-    if (weeklyScheduleRows.length > 0) {
-      const candidates = weeklyScheduleRows.map((schedule) => {
-        const startTime = String(schedule.scheduled_start);
-        const endTime = String(schedule.scheduled_end);
-        const scheduledStartFields = new Date(`${workDate}T${startTime}Z`);
-        const scheduledEndWorkDate = endTime <= startTime
-          ? (() => {
-              const date = new Date(`${workDate}T00:00:00Z`);
-              date.setUTCDate(date.getUTCDate() + 1);
-              return date.toISOString().slice(0, 10);
-            })()
-          : workDate;
-        const scheduledEndFields = new Date(`${scheduledEndWorkDate}T${endTime}Z`);
-        if (Number.isNaN(scheduledStartFields.getTime()) || Number.isNaN(scheduledEndFields.getTime())) {
-          throw new Error("El horario semanal guardado no es válido.");
-        }
-        const scheduledStartDate = interpretUtcFieldsInTimeZone(scheduledStartFields, branch.timezone);
-        const scheduledEndDate = interpretUtcFieldsInTimeZone(scheduledEndFields, branch.timezone);
-        return {
-          schedule,
-          startAt: scheduledStartDate,
-          endAt: scheduledEndDate,
-        };
-      });
-      const scheduleCandidate = selectScheduledShift(candidates, nowServer)!;
-      const schedule = scheduleCandidate.schedule;
-      const scheduledStartDate = scheduleCandidate.startAt;
-      const scheduledEndDate = scheduleCandidate.endAt;
-      scheduledStartSnapshot = formatDateTimeInTimeZone(scheduledStartDate, branch.timezone);
-      scheduledEndSnapshot = formatDateTimeInTimeZone(scheduledEndDate, branch.timezone);
-      gracePeriodSnapshot = Number(schedule.grace_period_minutes ?? 10);
-      lateMinutes = calculateLateMinutes(nowServer, scheduledStartDate, gracePeriodSnapshot);
+  const scheduleCandidates: Array<{
+    scheduleId: number | null;
+    gracePeriodMinutes: unknown;
+    startAt: Date;
+    endAt: Date;
+  }> = [];
+  for (const schedule of schedRows) {
+    const startFields = parseLocalDatabaseDateTime(schedule.scheduled_start);
+    const endFields = parseLocalDatabaseDateTime(schedule.scheduled_end);
+    if (!startFields || !endFields) {
+      throw new Error("El horario diario guardado no es válido.");
     }
+    scheduleCandidates.push({
+      scheduleId: Number(schedule.id),
+      gracePeriodMinutes: schedule.grace_period_minutes,
+      startAt: interpretUtcFieldsInTimeZone(startFields, branch.timezone),
+      endAt: interpretUtcFieldsInTimeZone(endFields, branch.timezone),
+    });
+  }
+
+  const dayOfWeek = ((new Date(`${workDate}T00:00:00Z`).getUTCDay() + 6) % 7) + 1;
+  const [weeklyScheduleRows] = await db.query<RowDataPacket[]>(
+    `SELECT scheduled_start, scheduled_end, grace_period_minutes
+     FROM employee_weekly_schedules
+     WHERE user_id = ? AND branch_id = ? AND day_of_week = ?
+       AND valid_from <= ? AND (valid_to IS NULL OR valid_to >= ?)
+     ORDER BY scheduled_start, valid_from DESC, id DESC`,
+    [employee.id, branch.id, dayOfWeek, workDate, workDate]
+  );
+  for (const schedule of weeklyScheduleRows) {
+    const startTime = String(schedule.scheduled_start);
+    const endTime = String(schedule.scheduled_end);
+    const scheduledStartFields = new Date(`${workDate}T${startTime}Z`);
+    const scheduledEndWorkDate = endTime <= startTime
+      ? (() => {
+          const date = new Date(`${workDate}T00:00:00Z`);
+          date.setUTCDate(date.getUTCDate() + 1);
+          return date.toISOString().slice(0, 10);
+        })()
+      : workDate;
+    const scheduledEndFields = new Date(`${scheduledEndWorkDate}T${endTime}Z`);
+    if (Number.isNaN(scheduledStartFields.getTime()) || Number.isNaN(scheduledEndFields.getTime())) {
+      throw new Error("El horario semanal guardado no es válido.");
+    }
+    scheduleCandidates.push({
+      scheduleId: null,
+      gracePeriodMinutes: schedule.grace_period_minutes,
+      startAt: interpretUtcFieldsInTimeZone(scheduledStartFields, branch.timezone),
+      endAt: interpretUtcFieldsInTimeZone(scheduledEndFields, branch.timezone),
+    });
+  }
+
+  const scheduleCandidate = selectScheduledShift(scheduleCandidates, nowServer);
+  if (scheduleCandidate) {
+    scheduleId = scheduleCandidate.scheduleId;
+    gracePeriodSnapshot = Number(scheduleCandidate.gracePeriodMinutes ?? 10);
+    scheduledStartSnapshot = formatDateTimeInTimeZone(scheduleCandidate.startAt, branch.timezone);
+    scheduledEndSnapshot = formatDateTimeInTimeZone(scheduleCandidate.endAt, branch.timezone);
+    lateMinutes = calculateLateMinutes(nowServer, scheduleCandidate.startAt, gracePeriodSnapshot);
   }
 
   if (employee.role === "EMPLOYEE" && scheduledStartSnapshot === null) {

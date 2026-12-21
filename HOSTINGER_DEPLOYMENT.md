@@ -19,6 +19,8 @@ Asigna `https://good-skyblue-crab-94.hostingersite.com/` a esta aplicación Node
 
 Para una base ya existente, respáldala. Si todavía no aplicaste la migración de horarios anterior, ejecuta `database/migrations/20261216_employee_weekly_schedules.sql` primero; después ejecuta una sola vez `database/migrations/20261217_attendance_evidence_and_audit.sql`. Si ya existe `employee_weekly_schedules` y las columnas `scheduled_*_snapshot`, ejecuta únicamente la 20261217. Antes, revisa que no existan varios registros abiertos por empleado (consulta en README). Para que cada fichaje nuevo conserve la tolerancia usada en su cálculo de retraso, ejecuta también `database/migrations/20261220_attendance_grace_period_snapshot.sql` antes de desplegar esta versión. Para una base nueva, importa `database/schema.sql`, que ya incluye esta columna, y no ejecutes migraciones encima.
 
+Los turnos extraordinarios con fecha específica reutilizan `employee_schedules.work_date`; no requieren ALTER ni una migración adicional si ya existe esa tabla y su columna `work_date`.
+
 ## Variables de entorno
 
 Configura estas variables en hPanel para la aplicación. Define `VITE_API_URL` en el entorno de build con el origen público de esta misma aplicación; no incluyas `/api` ni una barra final.

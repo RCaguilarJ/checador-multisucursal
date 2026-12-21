@@ -10,9 +10,20 @@ type ManagedUser = {
   branchName: string | null;
   isActive: boolean;
   schedules: EmployeeShift[];
+  dateSchedules: EmployeeDateShift[];
 };
 
 type Branch = { id: number; name: string };
+type EmployeeDateShift = {
+  id: number;
+  branchId: number;
+  branchName: string;
+  workDate: string;
+  shiftName: string;
+  scheduledStartTime: string;
+  scheduledEndTime: string;
+  gracePeriodMinutes: number;
+};
 type EmployeeShift = {
   branchId: number;
   branchName: string;
@@ -26,6 +37,10 @@ type ShiftForm = Omit<EmployeeShift, "branchName" | "branchId" | "gracePeriodMin
   branchId: string;
   gracePeriodMinutes: string;
 };
+type DateShiftForm = Omit<EmployeeDateShift, "id" | "branchName" | "branchId" | "gracePeriodMinutes"> & {
+  branchId: string;
+  gracePeriodMinutes: string;
+};
 type FormValues = {
   employeeCode: string;
   fullName: string;
@@ -35,6 +50,7 @@ type FormValues = {
   role: ManagedUser["role"];
   branchId: string;
   schedules: ShiftForm[];
+  dateSchedules: DateShiftForm[];
 };
 
 const WEEK_DAYS = [
@@ -56,7 +72,13 @@ const emptyForm: FormValues = {
   role: "EMPLOYEE",
   branchId: "",
   schedules: [],
+  dateSchedules: [],
 };
+
+function getLocalDateInputValue(): string {
+  const date = new Date();
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
 
 function readToken() {
   return localStorage.getItem("token") || "";
@@ -66,6 +88,7 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
   const [users, setUsers] = useState<ManagedUser[]>([]);
   const [branches, setBranches] = useState<Branch[]>([]);
   const [form, setForm] = useState<FormValues>(emptyForm);
+  const [existingDateSchedules, setExistingDateSchedules] = useState<EmployeeDateShift[]>([]);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -98,6 +121,7 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
     setEditingId(user.id);
     setNotice(null);
     setError(null);
+    setExistingDateSchedules(user.dateSchedules);
     setForm({
       employeeCode: user.employeeCode,
       fullName: user.fullName,
@@ -114,12 +138,14 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
         scheduledEndTime: schedule.scheduledEndTime,
         gracePeriodMinutes: String(schedule.gracePeriodMinutes),
       })),
+      dateSchedules: [],
     });
     document.getElementById("account-form")?.scrollIntoView({ behavior: "smooth" });
   }
 
   function resetForm() {
     setEditingId(null);
+    setExistingDateSchedules([]);
     setForm(emptyForm);
   }
 
@@ -146,6 +172,13 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
             branchId: form.branchId ? Number(form.branchId) : null,
             schedules: form.role === "EMPLOYEE"
               ? form.schedules.map((schedule) => ({
+                  ...schedule,
+                  branchId: Number(schedule.branchId),
+                  gracePeriodMinutes: Number(schedule.gracePeriodMinutes),
+                }))
+              : [],
+            dateSchedules: form.role === "EMPLOYEE"
+              ? form.dateSchedules.map((schedule) => ({
                   ...schedule,
                   branchId: Number(schedule.branchId),
                   gracePeriodMinutes: Number(schedule.gracePeriodMinutes),
@@ -270,6 +303,64 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
               ))}
               <p className="text-xs text-slate-500">Puedes asignar varios turnos y sucursales por semana. Los cambios entran en vigor al día siguiente; la salida puede ser al día siguiente si la hora es menor que la entrada.</p>
             </div>
+            <div className="space-y-3 md:col-span-2">
+              <div className="flex items-center justify-between gap-3">
+                <h4 className="text-xs font-semibold text-slate-300">Turnos extraordinarios por fecha</h4>
+                <button
+                  type="button"
+                  onClick={() => setForm((current) => ({
+                    ...current,
+                    dateSchedules: [...current.dateSchedules, {
+                      branchId: current.branchId,
+                      workDate: getLocalDateInputValue(),
+                      shiftName: "Turno de emergencia",
+                      scheduledStartTime: "22:00",
+                      scheduledEndTime: "23:00",
+                      gracePeriodMinutes: "10",
+                    }],
+                  }))}
+                  className="rounded-lg border border-slate-700 px-3 py-1.5 text-xs text-amber-300"
+                >
+                  Añadir turno por fecha
+                </button>
+              </div>
+              {existingDateSchedules.length > 0 && (
+                <div className="space-y-1 rounded-lg border border-slate-800 bg-slate-950 p-3">
+                  <p className="text-xs font-semibold text-slate-400">Turnos por fecha ya guardados</p>
+                  {existingDateSchedules.map((schedule) => (
+                    <p key={schedule.id} className="text-xs text-slate-300">
+                      {schedule.workDate} · {schedule.shiftName} · {schedule.scheduledStartTime}–{schedule.scheduledEndTime} · {schedule.branchName}
+                    </p>
+                  ))}
+                </div>
+              )}
+              {form.dateSchedules.map((schedule, index) => (
+                <div key={index} className="grid grid-cols-1 gap-2 rounded-lg border border-amber-900/50 bg-slate-900 p-3 sm:grid-cols-2 lg:grid-cols-7">
+                  <label className="space-y-1 text-xs text-slate-400">Sucursal
+                    <select required value={schedule.branchId} onChange={(event) => setForm((current) => ({ ...current, dateSchedules: current.dateSchedules.map((item, itemIndex) => itemIndex === index ? { ...item, branchId: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white">
+                      <option value="">Selecciona</option>{branches.map((branch) => <option key={branch.id} value={branch.id}>{branch.name}</option>)}
+                    </select>
+                  </label>
+                  <label className="space-y-1 text-xs text-slate-400">Fecha
+                    <input required type="date" min={getLocalDateInputValue()} value={schedule.workDate} onChange={(event) => setForm((current) => ({ ...current, dateSchedules: current.dateSchedules.map((item, itemIndex) => itemIndex === index ? { ...item, workDate: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white" />
+                  </label>
+                  <label className="space-y-1 text-xs text-slate-400">Nombre
+                    <input required maxLength={100} value={schedule.shiftName} onChange={(event) => setForm((current) => ({ ...current, dateSchedules: current.dateSchedules.map((item, itemIndex) => itemIndex === index ? { ...item, shiftName: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white" />
+                  </label>
+                  <label className="space-y-1 text-xs text-slate-400">Entrada
+                    <input required type="time" value={schedule.scheduledStartTime} onChange={(event) => setForm((current) => ({ ...current, dateSchedules: current.dateSchedules.map((item, itemIndex) => itemIndex === index ? { ...item, scheduledStartTime: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white" />
+                  </label>
+                  <label className="space-y-1 text-xs text-slate-400">Salida
+                    <input required type="time" value={schedule.scheduledEndTime} onChange={(event) => setForm((current) => ({ ...current, dateSchedules: current.dateSchedules.map((item, itemIndex) => itemIndex === index ? { ...item, scheduledEndTime: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white" />
+                  </label>
+                  <label className="space-y-1 text-xs text-slate-400">Tolerancia (min)
+                    <input required type="number" min="0" max="120" value={schedule.gracePeriodMinutes} onChange={(event) => setForm((current) => ({ ...current, dateSchedules: current.dateSchedules.map((item, itemIndex) => itemIndex === index ? { ...item, gracePeriodMinutes: event.target.value } : item) }))} className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-2 text-sm text-white" />
+                  </label>
+                  <button type="button" onClick={() => setForm((current) => ({ ...current, dateSchedules: current.dateSchedules.filter((_, itemIndex) => itemIndex !== index) }))} className="self-end rounded border border-rose-900 px-2 py-2 text-xs text-rose-300">Quitar</button>
+                </div>
+              ))}
+              <p className="text-xs text-slate-500">El turno se aplicará solo en la fecha indicada y no modificará los turnos semanales. No se pueden agregar fechas pasadas.</p>
+            </div>
           </>
         )}
         <div className="flex flex-wrap gap-2 md:col-span-2">
@@ -283,7 +374,7 @@ export function UserManagement({ apiUrl }: { apiUrl: string }) {
           <table className="w-full text-left text-sm">
             <thead><tr className="border-b border-slate-800 text-xs text-slate-400"><th className="py-2 pr-3">Código</th><th className="py-2 pr-3">Nombre</th><th className="py-2 pr-3">Correo</th><th className="py-2 pr-3">Rol</th><th className="py-2 pr-3">Centro</th><th className="py-2 pr-3">Horario</th><th className="py-2 pr-3">Estado</th><th className="py-2">Acciones</th></tr></thead>
             <tbody className="divide-y divide-slate-800 text-slate-200">{users.map((user) => <tr key={user.id} className={!user.isActive ? "opacity-50" : ""}>
-              <td className="py-3 pr-3">{user.employeeCode}</td><td className="py-3 pr-3">{user.fullName}</td><td className="py-3 pr-3">{user.email}</td><td className="py-3 pr-3">{{ ADMIN: "Administrador", MANAGER: "Encargado", EMPLOYEE: "Empleado" }[user.role]}</td><td className="py-3 pr-3">{user.branchName ?? "Todos los centros"}</td><td className="py-3 pr-3">{user.schedules.length ? user.schedules.map((shift, index) => <span key={index} className="block whitespace-nowrap text-xs">{WEEK_DAYS.find((day) => day.value === shift.dayOfWeek)?.label} · {shift.shiftName} · {shift.scheduledStartTime}–{shift.scheduledEndTime} · {shift.branchName}</span>) : "—"}</td><td className="py-3 pr-3">{user.isActive ? "Activa" : "Desactivada"}</td>
+              <td className="py-3 pr-3">{user.employeeCode}</td><td className="py-3 pr-3">{user.fullName}</td><td className="py-3 pr-3">{user.email}</td><td className="py-3 pr-3">{{ ADMIN: "Administrador", MANAGER: "Encargado", EMPLOYEE: "Empleado" }[user.role]}</td><td className="py-3 pr-3">{user.branchName ?? "Todos los centros"}</td><td className="py-3 pr-3">{user.schedules.map((shift, index) => <span key={`weekly-${index}`} className="block whitespace-nowrap text-xs">{WEEK_DAYS.find((day) => day.value === shift.dayOfWeek)?.label} · {shift.shiftName} · {shift.scheduledStartTime}–{shift.scheduledEndTime} · {shift.branchName}</span>)}{user.dateSchedules.map((shift) => <span key={`date-${shift.id}`} className="block whitespace-nowrap text-xs text-amber-300">{shift.workDate} · {shift.shiftName} · {shift.scheduledStartTime}–{shift.scheduledEndTime} · {shift.branchName}</span>)}{!user.schedules.length && !user.dateSchedules.length && "—"}</td><td className="py-3 pr-3">{user.isActive ? "Activa" : "Desactivada"}</td>
               <td className="py-3"><div className="flex gap-2"><button type="button" onClick={() => startEdit(user)} className="text-emerald-300 hover:text-emerald-200">Editar</button><button type="button" onClick={() => void deleteUser(user)} className="text-rose-300 hover:text-rose-200">Eliminar</button></div></td>
             </tr>)}</tbody>
           </table>

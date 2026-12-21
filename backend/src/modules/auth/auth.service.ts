@@ -187,10 +187,24 @@ export type EmployeeShiftSchedule = {
   gracePeriodMinutes: number;
 };
 
+export type EmployeeDateSchedule = {
+  id: number;
+  branchId: number;
+  branchName: string;
+  workDate: string;
+  shiftName: string;
+  scheduledStartTime: string;
+  scheduledEndTime: string;
+  gracePeriodMinutes: number;
+};
+
 export type ManagedUser = AuthUser & {
   isActive: boolean;
   schedules: EmployeeShiftSchedule[];
+  dateSchedules: EmployeeDateSchedule[];
 };
+
+export type DateScheduleInput = Omit<EmployeeDateSchedule, "id" | "branchName">;
 
 export type ManagedUserInput = {
   employeeCode: string;
@@ -201,6 +215,7 @@ export type ManagedUserInput = {
   role: "ADMIN" | "MANAGER" | "EMPLOYEE";
   branchId: number | null;
   schedules: Array<Omit<EmployeeShiftSchedule, "branchName">>;
+  dateSchedules: DateScheduleInput[];
 };
 
 type ManagedUserRow = UserRow & { is_active: number | boolean };
@@ -226,6 +241,20 @@ export async function listManagedUsers(): Promise<ManagedUser[]> {
      WHERE ews.valid_to IS NULL
      ORDER BY ews.user_id, ews.day_of_week, ews.scheduled_start`
   );
+  const [dateScheduleRows] = await db.query<RowDataPacket[]>(
+    `SELECT es.id, es.user_id, es.branch_id, b.name AS branch_name,
+            DATE_FORMAT(es.work_date, '%Y-%m-%d') AS work_date,
+            COALESCE(st.name, 'Turno extraordinario') AS shift_name,
+            DATE_FORMAT(es.scheduled_start, '%H:%i') AS scheduled_start,
+            DATE_FORMAT(es.scheduled_end, '%H:%i') AS scheduled_end,
+            COALESCE(st.grace_period_minutes, 10) AS grace_period_minutes
+     FROM employee_schedules es
+     INNER JOIN branches b ON b.id = es.branch_id
+     LEFT JOIN shift_templates st ON st.id = es.shift_template_id
+     WHERE es.work_date >= DATE_SUB(CURDATE(), INTERVAL 1 DAY)
+       AND es.is_day_off = FALSE
+     ORDER BY es.user_id, es.work_date, es.scheduled_start`
+  );
   const schedulesByUser = new Map<number, EmployeeShiftSchedule[]>();
   for (const schedule of scheduleRows) {
     const userId = Number(schedule.user_id);
@@ -241,12 +270,29 @@ export async function listManagedUsers(): Promise<ManagedUser[]> {
     });
     schedulesByUser.set(userId, current);
   }
+  const dateSchedulesByUser = new Map<number, EmployeeDateSchedule[]>();
+  for (const schedule of dateScheduleRows) {
+    const userId = Number(schedule.user_id);
+    const current = dateSchedulesByUser.get(userId) ?? [];
+    current.push({
+      id: Number(schedule.id),
+      branchId: Number(schedule.branch_id),
+      branchName: String(schedule.branch_name),
+      workDate: String(schedule.work_date),
+      shiftName: String(schedule.shift_name),
+      scheduledStartTime: String(schedule.scheduled_start),
+      scheduledEndTime: String(schedule.scheduled_end),
+      gracePeriodMinutes: Number(schedule.grace_period_minutes),
+    });
+    dateSchedulesByUser.set(userId, current);
+  }
   return rows.map((row) => {
-    const schedule = schedulesByUser.get(Number(row.id));
+    const userId = Number(row.id);
     return {
       ...toAuthUser(row),
       isActive: Boolean(row.is_active),
-      schedules: schedule ?? [],
+      schedules: schedulesByUser.get(userId) ?? [],
+      dateSchedules: dateSchedulesByUser.get(userId) ?? [],
     };
   });
 }
@@ -362,6 +408,34 @@ function validateManagedUser(input: ManagedUserInput): void {
       dayShifts.push({ start, end: endOnTimeline });
       shiftsByDay.set(shift.dayOfWeek, dayShifts);
     }
+
+    const datedShiftIdentities = new Set<string>();
+    for (const shift of input.dateSchedules) {
+      const start = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(shift.scheduledStartTime)
+        ? Number(shift.scheduledStartTime.slice(0, 2)) * 60 + Number(shift.scheduledStartTime.slice(3))
+        : -1;
+      const end = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(shift.scheduledEndTime)
+        ? Number(shift.scheduledEndTime.slice(0, 2)) * 60 + Number(shift.scheduledEndTime.slice(3))
+        : -1;
+      const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(shift.workDate)
+        ? new Date(`${shift.workDate}T00:00:00.000Z`)
+        : null;
+      if (
+        !Number.isInteger(shift.branchId) || shift.branchId <= 0
+        || !parsedDate || Number.isNaN(parsedDate.getTime())
+        || parsedDate.toISOString().slice(0, 10) !== shift.workDate
+        || !shift.shiftName.trim() || shift.shiftName.trim().length > 100
+        || start < 0 || end < 0 || start === end
+        || !Number.isInteger(shift.gracePeriodMinutes) || shift.gracePeriodMinutes < 0 || shift.gracePeriodMinutes > 120
+      ) {
+        throw new Error("Revisa la sucursal, fecha, nombre, horario y tolerancia del turno extraordinario.");
+      }
+      const identity = `${shift.branchId}:${shift.workDate}:${shift.scheduledStartTime}`;
+      if (datedShiftIdentities.has(identity)) {
+        throw new Error("No puede haber dos turnos extraordinarios iguales en la misma sucursal, fecha y hora.");
+      }
+      datedShiftIdentities.add(identity);
+    }
   }
 }
 
@@ -464,11 +538,81 @@ async function replaceWeeklySchedule(
   }
 }
 
+async function addDateSpecificSchedules(
+  connection: PoolConnection,
+  userId: number,
+  schedules: DateScheduleInput[],
+  employee: Pick<ManagedUserInput, "employeeCode" | "fullName" | "email">,
+): Promise<void> {
+  for (const schedule of schedules) {
+    const [branchRows] = await connection.query<RowDataPacket[]>(
+      "SELECT timezone FROM branches WHERE id = ? AND is_active = TRUE LIMIT 1",
+      [schedule.branchId],
+    );
+    if (!branchRows[0]) throw new Error("La sucursal del turno extraordinario no existe o está inactiva.");
+    const today = formatDateInTimeZone(new Date(), String(branchRows[0].timezone));
+    if (schedule.workDate < today) {
+      throw new Error("La fecha del turno extraordinario no puede estar en el pasado.");
+    }
+
+    const startTime = schedule.scheduledStartTime;
+    const endTime = schedule.scheduledEndTime;
+    const startMinute = Number(startTime.slice(0, 2)) * 60 + Number(startTime.slice(3));
+    const endMinute = Number(endTime.slice(0, 2)) * 60 + Number(endTime.slice(3));
+    const endWorkDate = endMinute <= startMinute
+      ? (() => {
+          const date = new Date(`${schedule.workDate}T00:00:00Z`);
+          date.setUTCDate(date.getUTCDate() + 1);
+          return date.toISOString().slice(0, 10);
+        })()
+      : schedule.workDate;
+    const templateName = `${schedule.shiftName.trim().slice(0, 30)} ${userId}-${schedule.workDate.replace(/-/g, "")}-${startTime.replace(/:/g, "")}`;
+    const [templateResult] = await connection.execute<import("mysql2").ResultSetHeader>(
+      `INSERT INTO shift_templates
+        (branch_id, name, start_time, end_time, grace_period_minutes)
+       VALUES (?, ?, ?, ?, ?)
+       ON DUPLICATE KEY UPDATE
+        id = LAST_INSERT_ID(id),
+        start_time = VALUES(start_time),
+        end_time = VALUES(end_time),
+        grace_period_minutes = VALUES(grace_period_minutes)`,
+      [schedule.branchId, templateName, `${startTime}:00`, `${endTime}:00`, schedule.gracePeriodMinutes],
+    );
+    const scheduledStart = `${schedule.workDate} ${startTime}:00`;
+    const scheduledEnd = `${endWorkDate} ${endTime}:00`;
+    await connection.execute(
+      `INSERT INTO employee_schedules
+        (user_id, employee_name_snapshot, employee_code_snapshot, employee_email_snapshot,
+         branch_id, shift_template_id, work_date, scheduled_start, scheduled_end, is_day_off)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)
+       ON DUPLICATE KEY UPDATE
+        employee_name_snapshot = VALUES(employee_name_snapshot),
+        employee_code_snapshot = VALUES(employee_code_snapshot),
+        employee_email_snapshot = VALUES(employee_email_snapshot),
+        shift_template_id = VALUES(shift_template_id),
+        scheduled_end = VALUES(scheduled_end),
+        is_day_off = FALSE`,
+      [
+        userId,
+        employee.fullName.trim(),
+        employee.employeeCode.trim(),
+        employee.email.trim(),
+        schedule.branchId,
+        templateResult.insertId,
+        schedule.workDate,
+        scheduledStart,
+        scheduledEnd,
+      ],
+    );
+  }
+}
+
 export async function createManagedUser(input: ManagedUserInput): Promise<ManagedUser> {
   validateManagedUser(input);
   if (!input.password) throw new Error("La contraseña inicial es obligatoria.");
   await ensureBranchExists(input.role === "ADMIN" ? null : input.branchId);
   for (const schedule of input.schedules) await ensureBranchExists(schedule.branchId);
+  for (const schedule of input.dateSchedules) await ensureBranchExists(schedule.branchId);
   const passwordHash = await bcrypt.hash(input.password, 12);
   const pinHash = input.pin ? await bcrypt.hash(input.pin, 12) : null;
   const pinLookupHash = input.pin ? hashKioskPinLookup(input.pin) : null;
@@ -487,6 +631,7 @@ export async function createManagedUser(input: ManagedUserInput): Promise<Manage
     if (input.role === "EMPLOYEE") {
       const effectiveDate = await getScheduleEffectiveDate(connection, userId, input.branchId, 0);
       await replaceWeeklySchedule(connection, userId, input.schedules, effectiveDate);
+      await addDateSpecificSchedules(connection, userId, input.dateSchedules, input);
     }
     await connection.commit();
   } catch (error) {
@@ -504,6 +649,7 @@ export async function updateManagedUser(userId: number, input: ManagedUserInput)
   validateManagedUser(input);
   await ensureBranchExists(input.role === "ADMIN" ? null : input.branchId);
   for (const schedule of input.schedules) await ensureBranchExists(schedule.branchId);
+  for (const schedule of input.dateSchedules) await ensureBranchExists(schedule.branchId);
   const passwordHash = input.password ? await bcrypt.hash(input.password, 12) : null;
   const pinHash = input.pin ? await bcrypt.hash(input.pin, 12) : null;
   const pinLookupHash = input.pin ? hashKioskPinLookup(input.pin) : null;
@@ -540,6 +686,9 @@ export async function updateManagedUser(userId: number, input: ManagedUserInput)
       1
     );
     await replaceWeeklySchedule(connection, userId, input.role === "EMPLOYEE" ? input.schedules : [], effectiveDate);
+    if (input.role === "EMPLOYEE") {
+      await addDateSpecificSchedules(connection, userId, input.dateSchedules, input);
+    }
     await connection.commit();
   } catch (error) {
     await connection.rollback();
@@ -573,6 +722,21 @@ async function getManagedUserById(userId: number): Promise<ManagedUser | null> {
      ORDER BY day_of_week, scheduled_start`,
     [userId]
   );
+  const [dateScheduleRows] = await getDbPool().query<RowDataPacket[]>(
+    `SELECT es.id, es.branch_id, b.name AS branch_name,
+            DATE_FORMAT(es.work_date, '%Y-%m-%d') AS work_date,
+            COALESCE(st.name, 'Turno extraordinario') AS shift_name,
+            DATE_FORMAT(es.scheduled_start, '%H:%i') AS scheduled_start,
+            DATE_FORMAT(es.scheduled_end, '%H:%i') AS scheduled_end,
+            COALESCE(st.grace_period_minutes, 10) AS grace_period_minutes
+     FROM employee_schedules es
+     INNER JOIN branches b ON b.id = es.branch_id
+     LEFT JOIN shift_templates st ON st.id = es.shift_template_id
+     WHERE es.user_id = ? AND es.work_date >= DATE_SUB(CURDATE(), INTERVAL 1 DAY)
+       AND es.is_day_off = FALSE
+     ORDER BY es.work_date, es.scheduled_start`,
+    [userId],
+  );
   return {
     ...toAuthUser(row),
     isActive: Boolean(row.is_active),
@@ -580,6 +744,16 @@ async function getManagedUserById(userId: number): Promise<ManagedUser | null> {
       branchId: Number(schedule.branch_id),
       branchName: String(schedule.branch_name),
       dayOfWeek: Number(schedule.day_of_week),
+      shiftName: String(schedule.shift_name),
+      scheduledStartTime: String(schedule.scheduled_start),
+      scheduledEndTime: String(schedule.scheduled_end),
+      gracePeriodMinutes: Number(schedule.grace_period_minutes),
+    })),
+    dateSchedules: dateScheduleRows.map((schedule) => ({
+      id: Number(schedule.id),
+      branchId: Number(schedule.branch_id),
+      branchName: String(schedule.branch_name),
+      workDate: String(schedule.work_date),
       shiftName: String(schedule.shift_name),
       scheduledStartTime: String(schedule.scheduled_start),
       scheduledEndTime: String(schedule.scheduled_end),
