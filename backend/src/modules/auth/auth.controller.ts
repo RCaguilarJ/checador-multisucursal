@@ -101,7 +101,7 @@ authRouter.post("/users", ...adminOnly, async (req: Request, res: Response) => {
     const user = await createManagedUser(parseManagedUser(req.body));
     res.status(201).json({ user });
   } catch (error) {
-    sendUserError(res, error);
+    sendUserError(res, error, "create-user");
   }
 });
 
@@ -115,7 +115,7 @@ authRouter.put("/users/:id", ...adminOnly, async (req: Request, res: Response) =
     const user = await updateManagedUser(userId, parseManagedUser(req.body));
     res.json({ user });
   } catch (error) {
-    sendUserError(res, error);
+    sendUserError(res, error, "update-user");
   }
 });
 
@@ -129,7 +129,7 @@ authRouter.delete("/users/:id", ...adminOnly, async (req: Request, res: Response
     await deleteManagedUser(userId, req.authUser!.id);
     res.status(204).end();
   } catch (error) {
-    sendUserError(res, error);
+    sendUserError(res, error, "delete-user");
   }
 });
 
@@ -214,7 +214,7 @@ function parseManagedUser(body: Record<string, unknown>): ManagedUserInput {
   };
 }
 
-function sendUserError(res: Response, error: unknown): void {
+function sendUserError(res: Response, error: unknown, operation: string): void {
   const message = error instanceof Error ? error.message : "No se ha podido guardar la cuenta.";
   if (/no puedes|no existe|no se puede|obligatorios|válid|contraseña|PIN|selecciona|centro de trabajo|turno|horario|traslapar|sucursal|fecha/i.test(message)) {
     res.status(400).json({ message });
@@ -224,7 +224,13 @@ function sendUserError(res: Response, error: unknown): void {
     res.status(409).json({ message: "Ya existe una cuenta con ese correo, código de empleado o PIN de terminal." });
     return;
   }
-  console.error("[AUTH] No se pudo guardar la cuenta.");
+  console.error("[AUTH] No se pudo guardar la cuenta.", {
+    operation,
+    name: error instanceof Error ? error.name : typeof error,
+    code: getErrorCode(error),
+    errno: getErrorNumber(error),
+    sqlState: getSqlState(error),
+  });
   res.status(500).json({ message: "No se ha podido guardar la cuenta." });
 }
 
@@ -254,4 +260,19 @@ function sendBranchError(res: Response, error: unknown): void {
 
 function hasErrorCode(error: unknown, code: string): boolean {
   return typeof error === "object" && error !== null && "code" in error && error.code === code;
+}
+
+function getErrorCode(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("code" in error)) return undefined;
+  return typeof error.code === "string" ? error.code : undefined;
+}
+
+function getErrorNumber(error: unknown): number | undefined {
+  if (typeof error !== "object" || error === null || !("errno" in error)) return undefined;
+  return typeof error.errno === "number" ? error.errno : undefined;
+}
+
+function getSqlState(error: unknown): string | undefined {
+  if (typeof error !== "object" || error === null || !("sqlState" in error)) return undefined;
+  return typeof error.sqlState === "string" ? error.sqlState : undefined;
 }

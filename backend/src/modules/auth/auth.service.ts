@@ -542,7 +542,6 @@ async function addDateSpecificSchedules(
   connection: PoolConnection,
   userId: number,
   schedules: DateScheduleInput[],
-  employee: Pick<ManagedUserInput, "employeeCode" | "fullName" | "email">,
 ): Promise<void> {
   for (const schedule of schedules) {
     const [branchRows] = await connection.query<RowDataPacket[]>(
@@ -567,43 +566,58 @@ async function addDateSpecificSchedules(
         })()
       : schedule.workDate;
     const templateName = `${schedule.shiftName.trim().slice(0, 30)} ${userId}-${schedule.workDate.replace(/-/g, "")}-${startTime.replace(/:/g, "")}`;
-    const [templateResult] = await connection.execute<import("mysql2").ResultSetHeader>(
-      `INSERT INTO shift_templates
-        (branch_id, name, start_time, end_time, grace_period_minutes)
-       VALUES (?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-        id = LAST_INSERT_ID(id),
-        start_time = VALUES(start_time),
-        end_time = VALUES(end_time),
-        grace_period_minutes = VALUES(grace_period_minutes)`,
-      [schedule.branchId, templateName, `${startTime}:00`, `${endTime}:00`, schedule.gracePeriodMinutes],
+    const [templateRows] = await connection.query<RowDataPacket[]>(
+      `SELECT id FROM shift_templates
+       WHERE branch_id = ? AND name = ?
+       ORDER BY id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [schedule.branchId, templateName],
     );
+    let shiftTemplateId: number;
+    if (templateRows[0]) {
+      shiftTemplateId = Number(templateRows[0].id);
+      await connection.execute(
+        `UPDATE shift_templates
+         SET start_time = ?, end_time = ?, grace_period_minutes = ?
+         WHERE id = ?`,
+        [`${startTime}:00`, `${endTime}:00`, schedule.gracePeriodMinutes, shiftTemplateId],
+      );
+    } else {
+      const [templateResult] = await connection.execute<import("mysql2").ResultSetHeader>(
+        `INSERT INTO shift_templates
+          (branch_id, name, start_time, end_time, grace_period_minutes)
+         VALUES (?, ?, ?, ?, ?)`,
+        [schedule.branchId, templateName, `${startTime}:00`, `${endTime}:00`, schedule.gracePeriodMinutes],
+      );
+      shiftTemplateId = templateResult.insertId;
+    }
+
     const scheduledStart = `${schedule.workDate} ${startTime}:00`;
     const scheduledEnd = `${endWorkDate} ${endTime}:00`;
-    await connection.execute(
-      `INSERT INTO employee_schedules
-        (user_id, employee_name_snapshot, employee_code_snapshot, employee_email_snapshot,
-         branch_id, shift_template_id, work_date, scheduled_start, scheduled_end, is_day_off)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)
-       ON DUPLICATE KEY UPDATE
-        employee_name_snapshot = VALUES(employee_name_snapshot),
-        employee_code_snapshot = VALUES(employee_code_snapshot),
-        employee_email_snapshot = VALUES(employee_email_snapshot),
-        shift_template_id = VALUES(shift_template_id),
-        scheduled_end = VALUES(scheduled_end),
-        is_day_off = FALSE`,
-      [
-        userId,
-        employee.fullName.trim(),
-        employee.employeeCode.trim(),
-        employee.email.trim(),
-        schedule.branchId,
-        templateResult.insertId,
-        schedule.workDate,
-        scheduledStart,
-        scheduledEnd,
-      ],
+    const [dateScheduleRows] = await connection.query<RowDataPacket[]>(
+      `SELECT id FROM employee_schedules
+       WHERE user_id = ? AND branch_id = ? AND work_date = ? AND scheduled_start = ?
+       ORDER BY id DESC
+       LIMIT 1
+       FOR UPDATE`,
+      [userId, schedule.branchId, schedule.workDate, scheduledStart],
     );
+    if (dateScheduleRows[0]) {
+      await connection.execute(
+        `UPDATE employee_schedules
+         SET shift_template_id = ?, scheduled_end = ?, is_day_off = FALSE
+         WHERE id = ?`,
+        [shiftTemplateId, scheduledEnd, Number(dateScheduleRows[0].id)],
+      );
+    } else {
+      await connection.execute(
+        `INSERT INTO employee_schedules
+          (user_id, branch_id, shift_template_id, work_date, scheduled_start, scheduled_end, is_day_off)
+         VALUES (?, ?, ?, ?, ?, ?, FALSE)`,
+        [userId, schedule.branchId, shiftTemplateId, schedule.workDate, scheduledStart, scheduledEnd],
+      );
+    }
   }
 }
 
@@ -631,7 +645,7 @@ export async function createManagedUser(input: ManagedUserInput): Promise<Manage
     if (input.role === "EMPLOYEE") {
       const effectiveDate = await getScheduleEffectiveDate(connection, userId, input.branchId, 0);
       await replaceWeeklySchedule(connection, userId, input.schedules, effectiveDate);
-      await addDateSpecificSchedules(connection, userId, input.dateSchedules, input);
+      await addDateSpecificSchedules(connection, userId, input.dateSchedules);
     }
     await connection.commit();
   } catch (error) {
@@ -687,7 +701,7 @@ export async function updateManagedUser(userId: number, input: ManagedUserInput)
     );
     await replaceWeeklySchedule(connection, userId, input.role === "EMPLOYEE" ? input.schedules : [], effectiveDate);
     if (input.role === "EMPLOYEE") {
-      await addDateSpecificSchedules(connection, userId, input.dateSchedules, input);
+      await addDateSpecificSchedules(connection, userId, input.dateSchedules);
     }
     await connection.commit();
   } catch (error) {

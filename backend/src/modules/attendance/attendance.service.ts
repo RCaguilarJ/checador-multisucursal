@@ -281,9 +281,9 @@ export async function listWeeklyScheduledShifts(
   const [dateRows] = await getDbPool().query<RowDataPacket[]>(
     `SELECT es.user_id AS employee_id,
             es.branch_id,
-            COALESCE(es.employee_name_snapshot, u.full_name) AS employee_name,
-            COALESCE(es.employee_code_snapshot, u.employee_code) AS employee_code,
-            COALESCE(es.employee_email_snapshot, u.email, '') AS email,
+            u.full_name AS employee_name,
+            u.employee_code,
+            COALESCE(u.email, '') AS email,
             b.name AS branch_name,
             b.timezone,
             DATE_FORMAT(es.work_date, '%Y-%m-%d') AS work_date,
